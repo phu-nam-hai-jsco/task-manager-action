@@ -231,15 +231,26 @@ jobs:
           persist-credentials: false
           token: ${{ steps.app-token.outputs.token }}
 
-      # Dockerfile chạy `bun install --production`: không cài devDependencies (husky) nhưng vẫn
-      # chạy script `prepare: husky` → "husky: command not found" (exit 127). Image không cần
-      # git hook nên bỏ script này khỏi package.json trước khi build (giống test-desktop.yml).
-      - name: Strip husky prepare script
+      # SHA commit của FRONTEND vừa checkout (không phải GITHUB_SHA — đó là SHA của repo action).
+      # Truyền vào build-arg GIT_COMMIT_SHA → Next `deploymentId` = `<version>-<sha>` (next.config.ts
+      # `readCommitSha`); image không có .git nên không tự đọc được.
+      - name: Resolve frontend commit
+        id: commit
         run: |
           set -euo pipefail
-          if jq -e '.scripts.prepare? // "" | test("husky")' package.json > /dev/null; then
+          SHA=$(git rev-parse HEAD)
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "frontend commit: ${SHA}"
+
+      # Dockerfile chạy `bun install --production`: không cài devDependencies (husky/lefthook) nhưng
+      # vẫn chạy script `prepare` cài git hook → "command not found" (exit 127). Image không cần git
+      # hook nên bỏ script này khỏi package.json trước khi build (giống test-desktop.yml).
+      - name: Strip git-hook prepare script
+        run: |
+          set -euo pipefail
+          if jq -e '.scripts.prepare? // "" | test("husky|lefthook")' package.json > /dev/null; then
             jq 'del(.scripts.prepare)' package.json > package.json.tmp && mv package.json.tmp package.json
-            echo "Đã bỏ scripts.prepare (husky) khỏi package.json"
+            echo "Đã bỏ scripts.prepare (git hook) khỏi package.json"
           fi
 
       - name: Resolve version
@@ -392,6 +403,7 @@ jobs:
           sbom: false
           build-args: |
             APP_VERSION=${{ steps.version.outputs.version }}
+            GIT_COMMIT_SHA=${{ steps.commit.outputs.sha }}
             BUILD_ENV=${{ steps.env_json.outputs.build_env }}
             NEXT_PUBLIC_API_BASE_URL=${{ steps.env_json.outputs.next_public_api_base_url }}
             INTERNAL_API_BASE_URL=${{ steps.env_json.outputs.internal_api_base_url }}
