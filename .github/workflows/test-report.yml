@@ -118,7 +118,7 @@ jobs:
       # Chạy tự động (PR push / ready_for_review) → sticky comment theo header
       - name: Sticky comment
         if: env.STAGE == 'completed' && env.COMMENT_ID == ''
-        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3
+        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
         with:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
           number: ${{ env.PR_NUMBER }}
