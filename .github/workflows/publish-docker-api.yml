@@ -107,7 +107,7 @@ on:
         description: 'Khoá giải mã payload do repo root gửi (repository_dispatch build-docker-api)'
         required: false
       MEDIATR_LICENSE_KEY:
-        description: 'Optional MediatR license key baked into the API image (MEDIATR__LICENSEKEY build arg)'
+        description: 'Không còn dùng — license key Lucky Penny truyền lúc chạy (env LUCKYPENNY_LICENSE_KEY), không bake vào image. Giữ khai báo để caller cũ không lỗi.'
         required: false
 
 # Group theo image + nguồn build (repo/branch/ref/version/PR): các image khác nhau
@@ -164,7 +164,7 @@ jobs:
           PLAIN="$RUNNER_TEMP/payload.json"
           echo "$CIPHER" | base64 -d | openssl enc -d -aes-256-cbc -salt -pbkdf2 -pass env:PAYLOAD_ENCRYPTION_KEY -out "$PLAIN"
           jq -e 'type == "object"' "$PLAIN" > /dev/null
-          for k in AG_GRID_LICENSE SENTRY_OBS_API_TOKEN MEDIATR_LICENSE_KEY; do
+          for k in AG_GRID_LICENSE SENTRY_OBS_API_TOKEN; do
             v=$(jq -r --arg k "$k" '.secrets[$k] // empty' "$PLAIN")
             if [ -n "$v" ]; then
               echo "::add-mask::$v"
@@ -329,7 +329,6 @@ jobs:
           build-args: |
             APP_VERSION=${{ steps.version.outputs.version }}
             GIT_COMMIT_HASH=${{ env.IN_REF || github.sha }}
-            MEDIATR__LICENSEKEY=${{ env.DECRYPTED_MEDIATR_LICENSE_KEY || secrets.MEDIATR_LICENSE_KEY }}
 
       # Chế độ staged: image mới chỉ có tag tạm sha-*; task-manager-packages gắn tag chính thức (latest, X.Y.Z).
       - name: Dispatch promote to task-manager-packages
