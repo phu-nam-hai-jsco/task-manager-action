@@ -184,6 +184,8 @@ jobs:
       MAIN_REPO: ${{ needs.resolve.outputs.source_repository || github.repository }}
       STATUS_CONTEXT: Desktop Test
       CARGO_TERM_COLOR: always
+      # Repo desktop giới hạn song song theo máy dev (`jobs = -2`); CI dùng hết luồng của runner.
+      CARGO_BUILD_JOBS: default
       CARGO_INCREMENTAL: '0'
       RUSTFLAGS: '-D warnings'
     steps:
@@ -343,6 +345,8 @@ jobs:
     env:
       DESKTOP_ROOT: desktop
       CARGO_TERM_COLOR: always
+      # Repo desktop giới hạn song song theo máy dev (`jobs = -2`); CI dùng hết luồng của runner.
+      CARGO_BUILD_JOBS: default
       CARGO_INCREMENTAL: '0'
       # Không debug info: tránh LNK1140 (PDB quá lớn) khi build có đo đạc; coverage không cần PDB.
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -620,6 +624,8 @@ jobs:
       STATUS_CONTEXT: Desktop Build
       SIDECAR_TARGET: x86_64-pc-windows-msvc
       CARGO_TERM_COLOR: always
+      # Repo desktop giới hạn song song theo máy dev (`jobs = -2`); CI dùng hết luồng của runner.
+      CARGO_BUILD_JOBS: default
     steps:
       - name: Resolve source repository
         id: source
