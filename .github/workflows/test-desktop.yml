@@ -328,20 +328,27 @@ jobs:
           RUSTFLAGS: ''
         run: cargo test --workspace --all-features
 
-  # Coverage chạy trên Linux: trên Windows/MSVC (rustc 1.100) llvm-cov không đọc được coverage
-  # mapping của binary ("no coverage data found" ở mọi object dù test pass và có .profraw).
-  # Job `test` (Windows) vẫn chạy cargo test để bắt lỗi code cfg(windows).
+  # Coverage chạy trên Windows — cùng nền tảng với bản phát hành (exe) và job `test`, để code chỉ
+  # biên dịch trên một nền tảng không làm đỏ CI ở nơi khác. Trên Windows/MSVC phải tắt debug info
+  # (`CARGO_PROFILE_DEV_DEBUG=0`): bản build có đo đạc + debug info vượt giới hạn PDB của link.exe
+  # (LNK1140) — llvm-cov đọc dữ liệu từ section coverage của binary, không cần PDB. Dùng toolchain
+  # stable (đo line + function); branch coverage (`--branch`) chỉ có trên nightly nên bỏ.
   # Chạy cho MỌI nguồn kích hoạt (PR, push mọi nhánh, chạy tay) để luôn có báo cáo coverage
   # trong Job Summary; comment PR chỉ khi có PR, badge chỉ cập nhật trên main.
   coverage:
-    name: Coverage (Linux)
+    name: Coverage (Windows)
     needs: resolve
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
     env:
       DESKTOP_ROOT: desktop
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: '0'
+      # Không debug info: tránh LNK1140 (PDB quá lớn) khi build có đo đạc; coverage không cần PDB.
+      CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
       - name: Resolve source repository
         id: source
@@ -373,14 +380,6 @@ jobs:
           token: ${{ steps.read-token.outputs.token }}
           path: desktop
 
-      - name: Install system dependencies (Tauri / Linux)
-        timeout-minutes: 15
-        run: |
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-            librsvg2-dev libxdo-dev libsoup-3.0-dev
-
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
@@ -397,11 +396,9 @@ jobs:
           sparse-checkout: .github/scripts
           fetch-depth: 1
 
-      # Branch coverage (`--branch` = -Z coverage-options=branch) chỉ có trên nightly.
-      - name: Setup Rust toolchain (nightly, cho branch coverage)
+      - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: nightly
           components: llvm-tools-preview
 
       - name: Install cargo-llvm-cov
@@ -414,23 +411,23 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             desktop/artifacts/target
-          key: ${{ runner.os }}-cargo-cov-nightly-${{ hashFiles('desktop/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-cov-${{ hashFiles('desktop/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-cov-nightly-
+            ${{ runner.os }}-cargo-cov-
 
       - name: Run tests with coverage
         id: tests_cov
         working-directory: ${{ env.DESKTOP_ROOT }}
         run: |
           mkdir -p coverage
-          cargo llvm-cov --workspace --all-features --branch --cobertura --output-path coverage/desktop-coverage.xml
+          cargo llvm-cov --workspace --all-features --cobertura --output-path coverage/desktop-coverage.xml
 
       - name: Code Coverage Summary & Extract percentage
         id: coverage
         env:
           COVERAGE_XML: ${{ env.DESKTOP_ROOT }}/coverage/desktop-coverage.xml
           REPORT_TITLE: Desktop Coverage
-          # src/<module>, packages/<tên>/src/<module>
+          # src/<module>, crates/<tên>/src/<module>
           GROUP_DEPTH: '4'
         run: bun .ci-scripts/.github/scripts/coverage-summary.ts
 
@@ -472,7 +469,7 @@ jobs:
           retention-days: 1
           if-no-files-found: ignore
 
-  # Gộp kết quả test (Windows) + coverage (Linux) + build app → commit status "Desktop Test"
+  # Gộp kết quả test (Windows) + coverage (Windows) + build app → commit status "Desktop Test"
   # và một comment báo cáo trên PR của repo gọi.
   report:
     name: Report
@@ -536,7 +533,7 @@ jobs:
             echo "| Step | Result |"
             echo "|------|--------|"
             echo "| Cargo test (Windows) | $(icon "$TEST_RESULT") |"
-            echo "| Coverage (Linux, llvm-cov) | $(icon "$COVERAGE_RESULT") |"
+            echo "| Coverage (Windows, llvm-cov) | $(icon "$COVERAGE_RESULT") |"
             echo "| Build frontend exe → desktop app (Windows) | $(icon "$BUILD_RESULT") |"
             echo
             if [ -f code-coverage-results.md ]; then
