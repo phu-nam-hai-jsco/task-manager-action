@@ -309,17 +309,14 @@ jobs:
         with:
           components: llvm-tools-preview
 
-      - name: Cache Cargo registry & build
-        uses: actions/cache@v6
+      # Cache Cargo (registry + build của crate phụ thuộc) theo toolchain, Cargo.lock và `key` của
+      # job (cờ biên dịch mỗi job khác nhau: test thường / coverage có đo đạc / build release).
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ${{ env.DESKTOP_ROOT }}/artifacts/target
-            ${{ env.DESKTOP_ROOT }}/target
-          key: ${{ runner.os }}-cargo-test-${{ hashFiles(format('{0}/Cargo.lock', env.DESKTOP_ROOT)) }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-test-
+          workspaces: ${{ env.DESKTOP_ROOT }} -> artifacts/target
+          key: test
+          cache-on-failure: true
 
       - name: Run tests
         id: tests
@@ -404,16 +401,14 @@ jobs:
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@59f78d6e4bb45ff2013db8454f79159add8b0030 # cargo-llvm-cov
 
-      - name: Cache Cargo registry & build
-        uses: actions/cache@v6
+      # Cache Cargo (registry + build của crate phụ thuộc) theo toolchain, Cargo.lock và `key` của
+      # job (cờ biên dịch mỗi job khác nhau: test thường / coverage có đo đạc / build release).
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            desktop/artifacts/target
-          key: ${{ runner.os }}-cargo-cov-${{ hashFiles('desktop/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-cov-
+          workspaces: desktop -> artifacts/target
+          key: coverage
+          cache-on-failure: true
 
       - name: Run tests with coverage
         id: tests_cov
@@ -744,18 +739,24 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
-      - name: Cache Bun, Next.js & Cargo
+      - name: Cache Bun & Next.js
         uses: actions/cache@v6
         with:
           path: |
             ~/.bun/install/cache
             frontend/.next/cache
-            ~/.cargo/registry
-            ~/.cargo/git
-            desktop/artifacts/target
-          key: ${{ runner.os }}-desktop-build-${{ hashFiles('desktop/Cargo.lock', 'desktop/bun.lock', 'frontend/bun.lock') }}
+          key: ${{ runner.os }}-desktop-build-${{ hashFiles('desktop/bun.lock', 'frontend/bun.lock') }}
           restore-keys: |
             ${{ runner.os }}-desktop-build-
+
+      # Cache Cargo (registry + build của crate phụ thuộc) theo toolchain, Cargo.lock và `key` của
+      # job (cờ biên dịch mỗi job khác nhau: test thường / coverage có đo đạc / build release).
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop -> artifacts/target
+          key: build
+          cache-on-failure: true
 
       - name: Install dependencies
         id: install
