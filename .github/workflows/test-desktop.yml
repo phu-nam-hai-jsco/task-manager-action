@@ -420,7 +420,17 @@ jobs:
         working-directory: ${{ env.DESKTOP_ROOT }}
         run: |
           mkdir -p coverage
-          cargo llvm-cov --workspace --all-features --cobertura --output-path coverage/desktop-coverage.xml
+          # Desktop tự khai báo tệp không thể chạy trong test (cần runtime/cửa sổ thật) ở
+          # `coverage-ignore.txt`: mỗi dòng một regex đường dẫn, `#` là chú thích.
+          IGNORE_ARGS=()
+          if [ -f coverage-ignore.txt ]; then
+            IGNORE_REGEX="$(tr -d '\015' < coverage-ignore.txt | grep -v '^[[:space:]]*#' | grep -v '^[[:space:]]*$' | paste -sd'|' || true)"
+            if [ -n "$IGNORE_REGEX" ]; then
+              echo "Loại khỏi coverage: $IGNORE_REGEX"
+              IGNORE_ARGS=(--ignore-filename-regex "$IGNORE_REGEX")
+            fi
+          fi
+          cargo llvm-cov --workspace --all-features "${IGNORE_ARGS[@]}" --cobertura --output-path coverage/desktop-coverage.xml
 
       - name: Code Coverage Summary & Extract percentage
         id: coverage
