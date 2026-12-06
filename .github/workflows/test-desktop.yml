@@ -345,8 +345,6 @@ jobs:
     env:
       DESKTOP_ROOT: desktop
       CARGO_TERM_COLOR: always
-      # Repo desktop giới hạn song song theo máy dev (`jobs = -2`); CI dùng hết luồng của runner.
-      CARGO_BUILD_JOBS: default
       CARGO_INCREMENTAL: '0'
       # Không debug info: tránh LNK1140 (PDB quá lớn) khi build có đo đạc; coverage không cần PDB.
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -419,7 +417,10 @@ jobs:
         working-directory: ${{ env.DESKTOP_ROOT }}
         run: |
           mkdir -p coverage
-          cargo llvm-cov --workspace --all-features --cobertura --output-path coverage/desktop-coverage.xml
+          # cargo-llvm-cov dùng cargo-config2 (kiểu i32), không hỗ trợ `CARGO_BUILD_JOBS=default` như cargo 1.77+.
+          # Truyền trực tiếp số luồng CPU của runner để ghi đè `jobs = -2` trong `.cargo/config.defaults.toml`.
+          CARGO_BUILD_JOBS="${NUMBER_OF_PROCESSORS:-$(nproc)}" \
+            cargo llvm-cov --workspace --all-features --cobertura --output-path coverage/desktop-coverage.xml
 
       - name: Code Coverage Summary & Extract percentage
         id: coverage
