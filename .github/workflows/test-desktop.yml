@@ -331,7 +331,8 @@ jobs:
   # biên dịch trên một nền tảng không làm đỏ CI ở nơi khác. Trên Windows/MSVC phải tắt debug info
   # (`CARGO_PROFILE_DEV_DEBUG=0`): bản build có đo đạc + debug info vượt giới hạn PDB của link.exe
   # (LNK1140) — llvm-cov đọc dữ liệu từ section coverage của binary, không cần PDB. Dùng toolchain
-  # stable (đo line + function); branch coverage (`--branch`) chỉ có trên nightly nên bỏ.
+  # nightly cố định ngày (branch coverage `--branch` chỉ có trên nightly; cố định để bản nightly
+  # mới không làm đỏ CI bất chợt — nâng ngày có chủ đích).
   # Chạy cho MỌI nguồn kích hoạt (PR, push mọi nhánh, chạy tay) để luôn có báo cáo coverage
   # trong Job Summary; comment PR chỉ khi có PR, badge chỉ cập nhật trên main.
   coverage:
@@ -398,6 +399,7 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: nightly-2026-12-05
           components: llvm-tools-preview
 
       - name: Install cargo-llvm-cov
@@ -430,7 +432,7 @@ jobs:
           # cargo-llvm-cov dùng cargo-config2 (kiểu i32), không hỗ trợ `CARGO_BUILD_JOBS=default` như cargo 1.77+.
           # Truyền trực tiếp số luồng CPU của runner để ghi đè `jobs = -2` trong `.cargo/config.defaults.toml`.
           CARGO_BUILD_JOBS="${NUMBER_OF_PROCESSORS:-$(nproc)}" \
-            cargo llvm-cov --workspace --all-features "${IGNORE_ARGS[@]}" --cobertura --output-path coverage/desktop-coverage.xml
+            cargo llvm-cov --workspace --all-features --branch "${IGNORE_ARGS[@]}" --cobertura --output-path coverage/desktop-coverage.xml
 
       - name: Code Coverage Summary & Extract percentage
         id: coverage

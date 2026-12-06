@@ -76,6 +76,37 @@ const attr = (attrs: string, name: string): string | undefined => {
 }
 const num = (v: string | undefined): number => (v === undefined || v === '' ? 0 : Number(v))
 
+/**
+ * Rust: tên hàm bỏ tham số generic — `f::<Wry>`, `f::<MockRuntime>`, `f::<_>` → `f`;
+ * `<Store<Wry> as Port>::load` → `<Store as Port>::load` (kể cả closure bên trong). cargo-llvm-cov
+ * ghi mỗi bản generic thành một `<method>` riêng, trong khi bản build thật (`Wry`) không bao giờ
+ * chạy trong test. Gộp lại để một hàm được tính là đã chạy khi có ít nhất một bản chạy — đúng chỉ
+ * số "Functions" của `llvm-cov report`. Chỉ áp dụng cho tệp `.rs` (báo cáo .NET/web giữ nguyên).
+ */
+const rustFunctionKey = (name: string): string => {
+  const decoded = name.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+  let out = ''
+  for (let i = 0; i < decoded.length; i++) {
+    const ch = decoded[i]
+    // `<` ngay sau tên (kiểu/hàm) hoặc `::` là tham số generic; `<` mở đầu đường dẫn
+    // `<Kiểu as Trait>::f` thì giữ.
+    const genericArgs = ch === '<' && (/[A-Za-z0-9_]$/.test(out) || out.endsWith('::'))
+    if (!genericArgs) {
+      out += ch
+      continue
+    }
+    let depth = 0
+    let j = i
+    for (; j < decoded.length; j++) {
+      if (decoded[j] === '<') depth++
+      else if (decoded[j] === '>' && --depth === 0) break
+    }
+    i = j
+    if (out.endsWith('::')) out = out.slice(0, -2)
+  }
+  return out
+}
+
 const files = new Map<string, FileEntry>()
 let rootAttrs = ''
 
@@ -194,7 +225,9 @@ if (useLcov) {
     // Hàm: <method name signature line-rate> — coi là đã chạy khi có dòng nào của method có hits > 0
     const methodRe = /<method\b([^>]*)>([\s\S]*?)<\/method>/g
     for (const [, mAttrs = '', mBody = ''] of body.matchAll(methodRe)) {
-      const name = `${attr(mAttrs, 'name') ?? '?'}${attr(mAttrs, 'signature') ?? ''}`
+      const rawName = attr(mAttrs, 'name') ?? '?'
+      const fnName = filename.endsWith('.rs') ? rustFunctionKey(rawName) : rawName
+      const name = `${fnName}${attr(mAttrs, 'signature') ?? ''}`
       let hit = 0
       for (const [, a = ''] of mBody.matchAll(lineRe)) hit = Math.max(hit, num(attr(a, 'hits')))
       if (!hit && num(attr(mAttrs, 'line-rate')) > 0) hit = 1
