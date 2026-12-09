@@ -399,7 +399,7 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: nightly-2026-12-08
+          toolchain: nightly-2026-12-09
           components: llvm-tools-preview
 
       - name: Install cargo-llvm-cov
