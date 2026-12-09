@@ -275,6 +275,13 @@ jobs:
         with:
           # Lấy SDK theo global.json của repo server (net11.0 cần SDK 11).
           global-json-file: ${{ env.DOTNET_DIR }}/global.json
+          # Bỏ bước tự cài runtime LTS (.NET 10) — test chạy hoàn toàn trên .NET 11 của SDK.
+          skip-lts-prepass: true
+          # Cache ~/.nuget/packages, khoá theo hash các packages.lock.json của repo server.
+          # Chỉ bật khi ref đang test đã có lock file: setup-dotnet báo lỗi nếu bật cache mà
+          # không tìm thấy lock (nhánh cũ / trước khi bật RestorePackagesWithLockFile).
+          cache: ${{ hashFiles('**/packages.lock.json') != '' }}
+          cache-dependency-path: ${{ env.DOTNET_DIR }}/**/packages.lock.json
 
       - name: Restore dependencies
         id: restore
