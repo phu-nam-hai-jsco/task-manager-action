@@ -172,7 +172,8 @@ jobs:
     name: Web Test
     needs: resolve
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Unit test + coverage vài phút; E2E (next build + ~80 test Playwright, 2 worker) thêm ~20–30 phút.
+    timeout-minutes: 60
     env:
       PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
       HEAD_SHA: ${{ needs.resolve.outputs.ref }}
@@ -359,6 +360,61 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+      # ── E2E (Playwright) ──────────────────────────────────────────────────────────────────
+      # Frontend tự mang backend giả (e2e/mocks chặn mọi /api/**) → không cần API/Database.
+      # Chạy cả khi unit test đỏ (tín hiệu độc lập), chỉ cần cài dependency thành công.
+      # Branch/PR cũ chưa có script `e2e:prod` → bỏ qua, không làm đỏ job.
+      - name: Detect E2E suite
+        id: e2e_check
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        working-directory: ${{ env.WEB_ROOT }}
+        run: |
+          if jq -e '.scripts["e2e:prod"]' package.json > /dev/null; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "playwright=$(bunx playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Branch chưa có script e2e:prod — bỏ qua E2E"
+          fi
+
+      - name: Cache Playwright browsers
+        if: ${{ !cancelled() && steps.e2e_check.outputs.enabled == 'true' }}
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ steps.e2e_check.outputs.playwright }}
+
+      # `--with-deps` cài thư viện hệ thống của Chromium (apt, cần sudo — có sẵn trên ubuntu-latest);
+      # trình duyệt đã có trong cache thì chỉ còn bước apt.
+      - name: Install Playwright Chromium
+        id: e2e_browser
+        if: ${{ !cancelled() && steps.e2e_check.outputs.enabled == 'true' }}
+        working-directory: ${{ env.WEB_ROOT }}
+        run: bunx playwright install --with-deps chromium
+
+      # `e2e:prod` = next build + next start (guide Next.js khuyên E2E trên bản production; bản dev
+      # nạp ~27 MB JS mỗi trang, dễ quá thời gian chờ). CI=true → Playwright retry 2 lần, cấm test.only.
+      - name: Run E2E (Playwright)
+        id: e2e
+        if: ${{ !cancelled() && steps.e2e_browser.outcome == 'success' }}
+        working-directory: ${{ env.WEB_ROOT }}
+        env:
+          CI: 'true'
+          PLAYWRIGHT_JSON_OUTPUT_NAME: e2e-results.json
+        run: bun run e2e:prod --reporter=list,html,json
+
+      - name: Upload Playwright report
+        if: ${{ !cancelled() && steps.e2e.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-e2e-report
+          path: |
+            ${{ env.WEB_ROOT }}/playwright-report
+            ${{ env.WEB_ROOT }}/test-results
+            ${{ env.WEB_ROOT }}/e2e-results.json
+          retention-days: 7
+          if-no-files-found: ignore
+
       - name: Build PR report
         if: always() && env.PR_NUMBER != ''
         env:
@@ -368,6 +424,8 @@ jobs:
           INSTALL: ${{ steps.install.outcome }}
           INLINE_STYLES: ${{ steps.inline_styles.outcome }}
           TESTS: ${{ steps.tests.outcome }}
+          E2E: ${{ steps.e2e.outcome }}
+          E2E_JSON: ${{ env.WEB_ROOT }}/e2e-results.json
         run: |
           icon() { case "$1" in success) echo "✅ Passed";; failure) echo "❌ Failed";; cancelled) echo "🚫 Cancelled";; *) echo "⏭️ Skipped";; esac; }
           [ "$JOB_STATUS" = "success" ] && RESULT="✅ Passed" || RESULT="❌ $JOB_STATUS"
@@ -379,7 +437,22 @@ jobs:
             echo "| Install dependencies | $(icon "$INSTALL") |"
             echo "| Inline styles | $(icon "$INLINE_STYLES") |"
             echo "| Bun Test | $(icon "$TESTS") |"
+            echo "| E2E (Playwright) | $(icon "$E2E") |"
             echo
+            # Số liệu E2E từ reporter JSON: đạt / lỗi / chập chờn (đạt sau retry) / bỏ qua + test lỗi.
+            if [ -f "$E2E_JSON" ]; then
+              jq -r '.stats | "**E2E:** ✅ \(.expected) đạt · ❌ \(.unexpected) lỗi · 🔁 \(.flaky) chập chờn · ⏭️ \(.skipped) bỏ qua · ⏱️ \((.duration / 60000) | floor) phút"' "$E2E_JSON"
+              FAILED=$(jq -r '[.. | objects | select(has("specs")) | .specs[] | select(.ok == false) | "- `\(.file):\(.line)` \(.title)"] | .[:20] | .[]' "$E2E_JSON")
+              if [ -n "$FAILED" ]; then
+                echo
+                echo "<details><summary>Test E2E lỗi (tối đa 20) — báo cáo đầy đủ ở artifact <code>web-e2e-report</code></summary>"
+                echo
+                echo "$FAILED"
+                echo
+                echo "</details>"
+              fi
+              echo
+            fi
             if [ -f code-coverage-results.md ]; then
               sed 's/Code Coverage/Web Coverage/g' code-coverage-results.md
               echo
