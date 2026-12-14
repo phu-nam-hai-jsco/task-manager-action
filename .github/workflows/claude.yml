@@ -2,53 +2,23 @@
 name: Claude Code Central Runner
 
 run-name: >-
-  Claude · ${{ github.event.client_payload.source_repo || github.repository }} ·
-  PR ${{ github.event.client_payload.pr_number || github.event.issue.number || github.event.pull_request.number || 'N/A' }}
+  Claude · ${{ github.event.client_payload.source_repo || 'unknown' }} ·
+  PR ${{ github.event.client_payload.pr_number || 'N/A' }}
 
-# repository_dispatch: repo khác gửi yêu cầu sang (workflow "Call Central Claude" ở repo nguồn).
-# issue_comment / pull_request_review*: tag @claude trên PR của chính repo này — repo này không có
-# workflow dispatcher riêng nên phải tự nghe sự kiện, nếu không tag @claude ở đây sẽ không chạy gì.
 on:
   repository_dispatch:
     types: [claude-request]
-  issue_comment:
-    types: [created]
-  pull_request_review_comment:
-    types: [created]
-  pull_request_review:
-    types: [submitted]
 
 permissions:
   contents: read
 
 concurrency:
-  group: claude-${{ github.event.client_payload.source_repo || github.repository }}-${{ github.event.client_payload.pr_number || github.event.issue.number || github.event.pull_request.number || 'N/A' }}
+  group: claude-${{ github.event.client_payload.source_repo || 'unknown' }}-${{ github.event.client_payload.pr_number || 'N/A' }}
   cancel-in-progress: false
 
 jobs:
   validate:
     name: Validate dispatch request
-    # Sự kiện của chính repo: chỉ chạy khi có @claude trên PR, do OWNER/MEMBER/COLLABORATOR viết
-    # (giống điều kiện ở workflow dispatcher của repo nguồn). Bước "Fetch and verify original
-    # request" vẫn kiểm tra lại tác giả và quyền ghi.
-    if: >-
-      github.event_name == 'repository_dispatch' ||
-      (
-        github.event_name == 'issue_comment' &&
-        github.event.issue.pull_request &&
-        contains(github.event.comment.body, '@claude') &&
-        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
-      ) ||
-      (
-        github.event_name == 'pull_request_review_comment' &&
-        contains(github.event.comment.body, '@claude') &&
-        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
-      ) ||
-      (
-        github.event_name == 'pull_request_review' &&
-        contains(github.event.review.body, '@claude') &&
-        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association)
-      )
     runs-on: ubuntu-latest
 
     outputs:
@@ -67,14 +37,13 @@ jobs:
         id: validate
         shell: bash
         env:
-          # repository_dispatch lấy từ client_payload; sự kiện của chính repo lấy thẳng từ github.event.
-          SOURCE_REPO: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.source_repo || github.repository }}
-          SOURCE_EVENT: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.source_event || github.event_name }}
-          SOURCE_ACTION: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.source_action || github.event.action }}
-          PR_NUMBER: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.pr_number || github.event.pull_request.number || github.event.issue.number }}
-          COMMENT_ID: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.comment_id || github.event.comment.id }}
-          REVIEW_ID: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.review_id || github.event.review.id }}
-          REQUESTED_BY: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.requested_by || github.event.comment.user.login || github.event.review.user.login }}
+          SOURCE_REPO: ${{ github.event.client_payload.source_repo }}
+          SOURCE_EVENT: ${{ github.event.client_payload.source_event }}
+          SOURCE_ACTION: ${{ github.event.client_payload.source_action }}
+          PR_NUMBER: ${{ github.event.client_payload.pr_number }}
+          COMMENT_ID: ${{ github.event.client_payload.comment_id }}
+          REVIEW_ID: ${{ github.event.client_payload.review_id }}
+          REQUESTED_BY: ${{ github.event.client_payload.requested_by }}
         run: |
           set -euo pipefail
 
