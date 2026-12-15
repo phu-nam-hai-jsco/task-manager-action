@@ -168,25 +168,19 @@ jobs:
             core.setOutput('caller_run_url', process.env.CALLER_RUN_URL);
             core.setOutput('trigger', process.env.TRIGGER);
 
-  test:
-    name: Web Test
+  # Báo "đang chạy" một lần cho cả ba bộ test: commit status pending + 🚀 cho lệnh `$test`.
+  start:
+    name: Mark pending
     needs: resolve
     runs-on: ubuntu-latest
-    # Unit test + coverage vài phút; E2E (next build + ~80 test Playwright, 2 worker) thêm ~20–30 phút.
-    timeout-minutes: 60
+    timeout-minutes: 5
     env:
       PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
       HEAD_SHA: ${{ needs.resolve.outputs.ref }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      # Caller repo context (reusable workflow chạy với context của caller)
       MAIN_REPO: ${{ needs.resolve.outputs.source_repository || github.repository }}
       STATUS_CONTEXT: Web Test
-      # Repo frontend được checkout ở thư mục gốc (standalone)
-      WEB_ROOT: .
     steps:
-      # Token ngắn hạn từ GitHub App (giống claude.yml), thay cho PAT.
-      # - read-token: đọc repo nguồn + submodule (contents: read).
-      # - report-token: chỉ repo nguồn; đặt commit status và gửi repository_dispatch.
       - name: Resolve source repository
         id: source
         shell: bash
@@ -194,24 +188,14 @@ jobs:
           SOURCE_REPOSITORY: ${{ needs.resolve.outputs.source_repository || github.repository }}
         run: |
           set -euo pipefail
-
           if [[ ! "$SOURCE_REPOSITORY" =~ ^(TanNhatCMS|phu-nam-hai-jsco)/[A-Za-z0-9_.-]+$ ]]; then
             echo "::error::Source repository is not allowed."
             exit 1
           fi
-
           echo "owner=${SOURCE_REPOSITORY%%/*}" >> "$GITHUB_OUTPUT"
           echo "name=${SOURCE_REPOSITORY#*/}" >> "$GITHUB_OUTPUT"
 
-      - name: Create read token
-        id: read-token
-        uses: actions/create-github-app-token@v3
-        with:
-          client-id: ${{ vars.APP_CLIENT_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
-          owner: ${{ steps.source.outputs.owner }}
-          permission-contents: read
-
+      # Token ngắn hạn từ GitHub App, chỉ repo nguồn: đặt commit status và gửi repository_dispatch.
       - name: Create report token
         id: report-token
         uses: actions/create-github-app-token@v3
@@ -222,6 +206,7 @@ jobs:
           repositories: ${{ steps.source.outputs.name }}
           permission-contents: write
           permission-statuses: write
+
       - name: Set pending status on caller repo commit
         if: env.HEAD_SHA != ''
         env:
@@ -232,7 +217,7 @@ jobs:
             -f description="Web Test in progress..." -f context="$STATUS_CONTEXT" --silent \
             || echo "::warning::Không thể set pending status trên $MAIN_REPO@$HEAD_SHA"
 
-      # Lệnh từ comment `$test-*`: báo caller repo đã bắt đầu chạy → test-report.yml thả 🚀
+      # Lệnh từ comment `$test`: báo caller repo đã bắt đầu chạy → test-report.yml thả 🚀
       - name: Notify started
         if: env.PR_NUMBER != '' && needs.resolve.outputs.comment_id != ''
         continue-on-error: true
@@ -256,6 +241,49 @@ jobs:
               },
             });
 
+  # Ba bộ test chạy SONG SONG trên ba runner (matrix): unit, integration, E2E.
+  # Mỗi leg ghi kết quả từng bước (result.env) + file coverage vào artifact `web-result-<suite>`;
+  # job `report` gom lại để dựng một báo cáo duy nhất.
+  # Branch/PR cũ chưa tách unit/integration (thiếu script `test:unit:coverage` /
+  # `test:integration:coverage`): leg `unit` chạy cả bộ bun test như trước, leg `integration` bỏ qua.
+  test:
+    name: Web Test (${{ matrix.suite }})
+    needs: resolve
+    runs-on: ubuntu-latest
+    # Unit/integration vài phút; E2E (next build + ~120 test Playwright kèm coverage) ~20–40 phút.
+    timeout-minutes: ${{ matrix.suite == 'e2e' && 60 || 30 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [unit, integration, e2e]
+    env:
+      SUITE: ${{ matrix.suite }}
+      # Repo frontend được checkout ở thư mục gốc (standalone)
+      WEB_ROOT: .
+    steps:
+      # Token ngắn hạn từ GitHub App (giống claude.yml), thay cho PAT: đọc repo nguồn (contents: read).
+      - name: Resolve source repository
+        id: source
+        shell: bash
+        env:
+          SOURCE_REPOSITORY: ${{ needs.resolve.outputs.source_repository || github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$SOURCE_REPOSITORY" =~ ^(TanNhatCMS|phu-nam-hai-jsco)/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::Source repository is not allowed."
+            exit 1
+          fi
+          echo "owner=${SOURCE_REPOSITORY%%/*}" >> "$GITHUB_OUTPUT"
+
+      - name: Create read token
+        id: read-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ steps.source.outputs.owner }}
+          permission-contents: read
+
       # Test thẳng repo frontend (standalone), không đi qua repo chính/submodule.
       # Chỉ dùng ref đã resolve khi nguồn chính là repo frontend; còn lại test `main` của nó.
       - name: Checkout Frontend Repository
@@ -271,102 +299,70 @@ jobs:
         with:
           bun-version: "1.4.5"
 
+      # Khoá cache theo leg: chỉ leg E2E có `.next/cache` (next build) — tránh leg unit lưu cache rỗng
+      # chiếm khoá trước.
       - name: Cache Bun & Next.js build
         uses: actions/cache@v6
         with:
           path: |
             ~/.bun/install/cache
             ${{ env.WEB_ROOT }}/.next/cache
-          key: ${{ runner.os }}-bun-nextjs-${{ hashFiles('**/bun.lock', '**/next.config.ts') }}
+          key: ${{ runner.os }}-bun-nextjs-${{ matrix.suite }}-${{ hashFiles('**/bun.lock', '**/next.config.ts') }}
           restore-keys: |
+            ${{ runner.os }}-bun-nextjs-${{ matrix.suite }}-
             ${{ runner.os }}-bun-nextjs-
 
       - name: Install dependencies
         id: install
         run: bun install --frozen-lockfile
 
-      - name: Check inline styles
-        id: inline_styles
-        run: bun run --if-present lint:inline-styles
-
-      # Hỗ trợ cả 2 giai đoạn của frontend: bun test (script `test:coverage`, xuất LCOV) và
-      # Vitest cũ (chỉ có `test`, xuất Cobertura) — branch/PR chưa migrate vẫn chạy được.
-      - name: Run tests with coverage
-        id: tests
+      - name: Detect test layout
+        id: layout
         working-directory: ${{ env.WEB_ROOT }}
         run: |
-          if jq -e '.scripts["test:coverage"]' package.json > /dev/null; then
+          if jq -e '.scripts["test:unit:coverage"] and .scripts["test:integration:coverage"]' package.json > /dev/null; then
+            echo "split=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "split=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Kiểm inline style một lần (leg unit), không lặp ở ba leg.
+      - name: Check inline styles
+        id: inline_styles
+        if: matrix.suite == 'unit'
+        run: bun run --if-present lint:inline-styles
+
+      # ── Unit ────────────────────────────────────────────────────────────────────────────
+      # Frontend mới: `test:unit:coverage` → coverage/unit/lcov.info.
+      # Branch cũ: chạy chung như trước — bun test (`test:coverage`, LCOV) hoặc Vitest cũ (Cobertura).
+      - name: Unit tests with coverage
+        id: tests_unit
+        if: ${{ !cancelled() && matrix.suite == 'unit' && steps.install.outcome == 'success' }}
+        working-directory: ${{ env.WEB_ROOT }}
+        env:
+          SPLIT: ${{ steps.layout.outputs.split }}
+        run: |
+          if [ "$SPLIT" = "true" ]; then
+            bun run test:unit:coverage
+          elif jq -e '.scripts["test:coverage"]' package.json > /dev/null; then
             bun run test:coverage
           else
             bun run test -- --coverage
           fi
 
-      # Script dựng báo cáo coverage dùng chung (desktop / web / .NET). Chạy trong repo này thì lấy
-      # đúng commit đang chạy; được repo khác gọi (workflow_call) thì lấy từ main.
-      - name: Checkout coverage report script
-        uses: actions/checkout@v7
-        with:
-          repository: phu-nam-hai-jsco/task-manager-action
-          ref: ${{ github.repository == 'phu-nam-hai-jsco/task-manager-action' && github.sha || 'main' }}
-          path: .ci-scripts
-          sparse-checkout: .github/scripts
-          fetch-depth: 1
+      # ── Integration ─────────────────────────────────────────────────────────────────────
+      - name: Integration tests with coverage
+        id: tests_integration
+        if: ${{ !cancelled() && matrix.suite == 'integration' && steps.install.outcome == 'success' && steps.layout.outputs.split == 'true' }}
+        working-directory: ${{ env.WEB_ROOT }}
+        run: bun run test:integration:coverage
 
-      # Báo cáo chi tiết: tổng Line/Function/Branch (bun test không đo branch → bảng dùng Function), bảng theo cụm, file cần bổ sung test (comment PR) và
-      # bảng đầy đủ mọi file (Job Summary). Ngưỡng: ✅ ≥ 80% · ⚠️ 50–79% · ❌ < 50% (line coverage).
-      - name: Code Coverage Summary & Extract percentage
-        id: coverage
-        env:
-          REPORT_TITLE: Web Coverage
-          GROUP_DEPTH: '2'
-        run: |
-          LCOV="$WEB_ROOT/coverage/lcov.info"
-          XML="$WEB_ROOT/coverage/cobertura-coverage.xml"
-          if [ -f "$LCOV" ]; then
-            export COVERAGE_LCOV="$LCOV"
-          else
-            export COVERAGE_XML="$XML"
-          fi
-          bun .ci-scripts/.github/scripts/coverage-summary.ts
-
-      # Badge Gist được cập nhật ở workflow riêng (update-coverage-badge.yml): ở đây chỉ lưu số liệu
-      # khi test head của main thành công, workflow kia tải artifact này rồi ghi lên Gist.
-      - name: Save coverage badge data
-        if: needs.resolve.outputs.is_main == 'true'
-        env:
-          PERCENTAGE: ${{ steps.coverage.outputs.percentage }}
-        run: |
-          mkdir -p badge
-          jq -n --arg filename 'web-coverage.json' --arg label 'Web coverage' --arg percentage "$PERCENTAGE" \
-            '{filename: $filename, label: $label, percentage: $percentage}' > badge/badge.json
-
-      - name: Upload coverage badge data
-        if: needs.resolve.outputs.is_main == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: coverage-badge
-          path: badge/badge.json
-          retention-days: 1
-          if-no-files-found: error
-
-      - name: Upload coverage reports
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: web-coverage-reports
-          path: |
-            ${{ env.WEB_ROOT }}/coverage/lcov.info
-            ${{ env.WEB_ROOT }}/coverage/cobertura-coverage.xml
-          retention-days: 7
-          if-no-files-found: ignore
-
-      # ── E2E (Playwright) ──────────────────────────────────────────────────────────────────
-      # Frontend tự mang backend giả (e2e/mocks chặn mọi /api/**) → không cần API/Database.
-      # Chạy cả khi unit test đỏ (tín hiệu độc lập), chỉ cần cài dependency thành công.
+      # ── E2E (Playwright) ────────────────────────────────────────────────────────────────
+      # Frontend tự mang backend giả (__tests__/e2e/mocks chặn mọi /api/**) → không cần API/Database.
       # Branch/PR cũ chưa có script `e2e:prod` → bỏ qua, không làm đỏ job.
       - name: Detect E2E suite
         id: e2e_check
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.suite == 'e2e' && steps.install.outcome == 'success' }}
         working-directory: ${{ env.WEB_ROOT }}
         run: |
           if jq -e '.scripts["e2e:prod"]' package.json > /dev/null; then
@@ -392,8 +388,12 @@ jobs:
         working-directory: ${{ env.WEB_ROOT }}
         run: bunx playwright install --with-deps chromium
 
-      # `e2e:prod` = next build + next start (guide Next.js khuyên E2E trên bản production; bản dev
-      # nạp ~27 MB JS mỗi trang, dễ quá thời gian chờ). CI=true → Playwright retry 2 lần, cấm test.only.
+      # PR chỉ chạy luồng sống còn trên Chromium: `e2e:pr` = test gắn `@critical` (đăng nhập, phân
+      # quyền, CRUD chính, upload/import) trên bản production (next build + next start) kèm coverage
+      # trình duyệt → coverage/e2e/lcov.info. Toàn bộ bộ E2E + Firefox/WebKit/viewport chạy nightly
+      # (test-web-nightly.yml). CI=true → Playwright retry tối đa 1 lần; test đạt sau retry là
+      # `flaky` và được liệt kê riêng trong báo cáo (không coi là xanh sạch).
+      # Branch cũ: `e2e:prod:coverage` rồi `e2e:prod` (toàn bộ, không coverage).
       - name: Run E2E (Playwright)
         id: e2e
         if: ${{ !cancelled() && steps.e2e_browser.outcome == 'success' }}
@@ -401,62 +401,320 @@ jobs:
         env:
           CI: 'true'
           PLAYWRIGHT_JSON_OUTPUT_NAME: e2e-results.json
-        run: bun run e2e:prod --reporter=list,html,json
+        run: |
+          if jq -e '.scripts["e2e:pr"]' package.json > /dev/null; then
+            bun run e2e:pr --reporter=list,html,json
+          elif jq -e '.scripts["e2e:prod:coverage"]' package.json > /dev/null; then
+            bun run e2e:prod:coverage --reporter=list,html,json
+          else
+            bun run e2e:prod --reporter=list,html,json
+          fi
 
+      # Test lỗi giữ ảnh chụp + video + Playwright trace trong test-results/ (cấu hình ở
+      # playwright.config.ts của frontend) — tải artifact rồi `bunx playwright show-trace <trace.zip>`.
       - name: Upload Playwright report
-        if: ${{ !cancelled() && steps.e2e.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.e2e.outcome != 'skipped' && matrix.suite == 'e2e' }}
         uses: actions/upload-artifact@v7
         with:
           name: web-e2e-report
           path: |
             ${{ env.WEB_ROOT }}/playwright-report
             ${{ env.WEB_ROOT }}/test-results
-            ${{ env.WEB_ROOT }}/e2e-results.json
           retention-days: 7
           if-no-files-found: ignore
+
+      # Kết quả của leg cho job report: outcome từng bước + file coverage/JSON của Playwright.
+      - name: Save leg result
+        if: always()
+        env:
+          SPLIT: ${{ steps.layout.outputs.split }}
+          INSTALL: ${{ steps.install.outcome }}
+          INLINE_STYLES: ${{ steps.inline_styles.outcome }}
+          TESTS_UNIT: ${{ steps.tests_unit.outcome }}
+          TESTS_INTEGRATION: ${{ steps.tests_integration.outcome }}
+          E2E: ${{ steps.e2e.outcome }}
+        run: |
+          mkdir -p leg-result
+          {
+            echo "SPLIT_$SUITE=$SPLIT"
+            echo "INSTALL_$SUITE=$INSTALL"
+            case "$SUITE" in
+              unit) echo "INLINE_STYLES=$INLINE_STYLES"; echo "TESTS_UNIT=$TESTS_UNIT" ;;
+              integration) echo "TESTS_INTEGRATION=$TESTS_INTEGRATION" ;;
+              e2e) echo "E2E=$E2E" ;;
+            esac
+          } > "leg-result/result-$SUITE.env"
+          # Giữ cấu trúc thư mục coverage/… để job report đọc như chạy cục bộ.
+          for f in coverage/lcov.info coverage/cobertura-coverage.xml coverage/unit/lcov.info \
+                   coverage/integration/lcov.info coverage/e2e e2e-results.json; do
+            if [ -e "$WEB_ROOT/$f" ]; then
+              mkdir -p "leg-result/$(dirname "$f")"
+              cp -r "$WEB_ROOT/$f" "leg-result/$f"
+            fi
+          done
+
+      - name: Upload leg result
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-result-${{ matrix.suite }}
+          path: leg-result
+          retention-days: 7
+          include-hidden-files: true
+          if-no-files-found: warn
+
+  # Gom kết quả ba leg → coverage (unit, integration, tổng gộp, E2E), commit status, báo cáo PR, badge.
+  report:
+    name: Web Test report
+    needs: [resolve, test]
+    if: ${{ always() && needs.resolve.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
+      HEAD_SHA: ${{ needs.resolve.outputs.ref }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      MAIN_REPO: ${{ needs.resolve.outputs.source_repository || github.repository }}
+      STATUS_CONTEXT: Web Test
+      # Kết quả chung = kết quả matrix (một leg đỏ → đỏ).
+      TEST_RESULT: ${{ needs.test.result }}
+    steps:
+      - name: Resolve source repository
+        id: source
+        shell: bash
+        env:
+          SOURCE_REPOSITORY: ${{ needs.resolve.outputs.source_repository || github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$SOURCE_REPOSITORY" =~ ^(TanNhatCMS|phu-nam-hai-jsco)/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::Source repository is not allowed."
+            exit 1
+          fi
+          echo "owner=${SOURCE_REPOSITORY%%/*}" >> "$GITHUB_OUTPUT"
+          echo "name=${SOURCE_REPOSITORY#*/}" >> "$GITHUB_OUTPUT"
+
+      - name: Create report token
+        id: report-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ steps.source.outputs.owner }}
+          repositories: ${{ steps.source.outputs.name }}
+          permission-contents: write
+          permission-statuses: write
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.5"
+
+      # Script dựng báo cáo coverage dùng chung (desktop / web / .NET). Chạy trong repo này thì lấy
+      # đúng commit đang chạy; được repo khác gọi (workflow_call) thì lấy từ main.
+      - name: Checkout coverage report script
+        uses: actions/checkout@v7
+        with:
+          repository: phu-nam-hai-jsco/task-manager-action
+          ref: ${{ github.repository == 'phu-nam-hai-jsco/task-manager-action' && github.sha || 'main' }}
+          path: .ci-scripts
+          sparse-checkout: .github/scripts
+          fetch-depth: 1
+
+      # Ba artifact web-result-* bung chồng vào cùng thư mục (đường dẫn trong mỗi artifact không trùng).
+      - name: Download leg results
+        uses: actions/download-artifact@v8
+        with:
+          pattern: web-result-*
+          path: results
+          merge-multiple: true
+
+      - name: Load leg results
+        id: legs
+        run: |
+          shopt -s nullglob
+          for f in results/result-*.env; do cat "$f" >> "$GITHUB_OUTPUT"; done
+          # SPLIT chung: theo leg unit (leg nào cũng phát hiện giống nhau).
+          grep -h '^SPLIT_unit=' results/result-*.env 2>/dev/null | sed 's/^SPLIT_unit=/SPLIT=/' >> "$GITHUB_OUTPUT" || true
+          # Cài dependency đạt khi mọi leg đã chạy đều đạt.
+          INSTALL=success
+          for v in $(grep -h '^INSTALL_' results/result-*.env 2>/dev/null | cut -d= -f2); do
+            [ "$v" = "success" ] || INSTALL="$v"
+          done
+          echo "INSTALL=$INSTALL" >> "$GITHUB_OUTPUT"
+          find results -maxdepth 3 | sort
+
+      # Báo cáo chi tiết: tổng Line/Function/Branch (bun test không đo branch → bảng dùng Function), bảng theo cụm,
+      # file cần bổ sung test (comment PR) và bảng đầy đủ mọi file (Job Summary).
+      # Ngưỡng: ✅ ≥ 80% · ⚠️ 50–79% · ❌ < 50% (line coverage).
+      # Số chính (badge, bảng chi tiết trong comment) = unit + integration gộp (mỗi dòng lấy hit lớn nhất);
+      # từng bộ (unit / integration / E2E) thêm một dòng vào bảng tổng quan + bảng chi tiết thu gọn.
+      # Vẫn dựng báo cáo khi test đỏ (coverage còn lại vẫn có ích), chỉ cần có file coverage.
+      - name: Code Coverage Summary & Extract percentage
+        id: coverage
+        if: ${{ hashFiles('results/coverage/lcov.info', 'results/coverage/cobertura-coverage.xml', 'results/coverage/unit/lcov.info', 'results/coverage/integration/lcov.info') != '' }}
+        env:
+          REPORT_TITLE: Web Coverage
+          GROUP_DEPTH: '2'
+          SPLIT: ${{ steps.legs.outputs.SPLIT }}
+          OUTPUT_ROW: coverage-row-total.md
+        run: |
+          if [ "$SPLIT" = "true" ]; then
+            export COVERAGE_LCOV="results/coverage/unit/lcov.info,results/coverage/integration/lcov.info"
+            export ROW_LABEL="**Tổng (unit + integration)**"
+          elif [ -f results/coverage/lcov.info ]; then
+            export COVERAGE_LCOV="results/coverage/lcov.info"
+            export ROW_LABEL="**Bun Test**"
+          else
+            export COVERAGE_XML="results/coverage/cobertura-coverage.xml"
+            export ROW_LABEL="**Vitest**"
+          fi
+          bun .ci-scripts/.github/scripts/coverage-summary.ts
+
+      - name: Unit coverage summary
+        if: ${{ !cancelled() && hashFiles('results/coverage/unit/lcov.info') != '' }}
+        env:
+          REPORT_TITLE: Unit Coverage
+          ROW_LABEL: Unit
+          GROUP_DEPTH: '2'
+          COVERAGE_LCOV: results/coverage/unit/lcov.info
+          OUTPUT_MD: coverage-unit.md
+          OUTPUT_ROW: coverage-row-unit.md
+        run: bun .ci-scripts/.github/scripts/coverage-summary.ts
+
+      - name: Integration coverage summary
+        if: ${{ !cancelled() && hashFiles('results/coverage/integration/lcov.info') != '' }}
+        env:
+          REPORT_TITLE: Integration Coverage
+          ROW_LABEL: Integration
+          GROUP_DEPTH: '2'
+          COVERAGE_LCOV: results/coverage/integration/lcov.info
+          OUTPUT_MD: coverage-integration.md
+          OUTPUT_ROW: coverage-row-integration.md
+        run: bun .ci-scripts/.github/scripts/coverage-summary.ts
+
+      # Coverage E2E chỉ đo mã chạy trên trình duyệt (không SSR/Server Components) — cho biết màn hình/
+      # luồng nào đã được E2E đi qua; không cộng vào số chính (unit + integration).
+      - name: E2E coverage summary
+        if: ${{ !cancelled() && hashFiles('results/coverage/e2e/lcov.info') != '' }}
+        env:
+          REPORT_TITLE: E2E Coverage (trình duyệt)
+          ROW_LABEL: E2E (trình duyệt)
+          GROUP_DEPTH: '2'
+          COVERAGE_LCOV: results/coverage/e2e/lcov.info
+          OUTPUT_MD: coverage-e2e.md
+          OUTPUT_ROW: coverage-row-e2e.md
+        run: bun .ci-scripts/.github/scripts/coverage-summary.ts
+
+      # Badge Gist được cập nhật ở workflow riêng (update-coverage-badge.yml): ở đây chỉ lưu số liệu
+      # khi test head của main thành công, workflow kia tải artifact này rồi ghi lên Gist.
+      - name: Save coverage badge data
+        if: needs.resolve.outputs.is_main == 'true' && env.TEST_RESULT == 'success' && steps.coverage.outcome == 'success'
+        env:
+          PERCENTAGE: ${{ steps.coverage.outputs.percentage }}
+        run: |
+          mkdir -p badge
+          jq -n --arg filename 'web-coverage.json' --arg label 'Web coverage' --arg percentage "$PERCENTAGE" \
+            '{filename: $filename, label: $label, percentage: $percentage}' > badge/badge.json
+
+      - name: Upload coverage badge data
+        if: needs.resolve.outputs.is_main == 'true' && env.TEST_RESULT == 'success' && steps.coverage.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-badge
+          path: badge/badge.json
+          retention-days: 1
+          if-no-files-found: error
 
       - name: Build PR report
         if: always() && env.PR_NUMBER != ''
         env:
-          JOB_STATUS: ${{ job.status }}
           TRIGGER: ${{ needs.resolve.outputs.trigger }}
           CALLER_RUN_URL: ${{ needs.resolve.outputs.caller_run_url }}
-          INSTALL: ${{ steps.install.outcome }}
-          INLINE_STYLES: ${{ steps.inline_styles.outcome }}
-          TESTS: ${{ steps.tests.outcome }}
-          E2E: ${{ steps.e2e.outcome }}
-          E2E_JSON: ${{ env.WEB_ROOT }}/e2e-results.json
+          INSTALL: ${{ steps.legs.outputs.INSTALL }}
+          INLINE_STYLES: ${{ steps.legs.outputs.INLINE_STYLES }}
+          SPLIT: ${{ steps.legs.outputs.SPLIT }}
+          TESTS_UNIT: ${{ steps.legs.outputs.TESTS_UNIT }}
+          TESTS_INTEGRATION: ${{ steps.legs.outputs.TESTS_INTEGRATION }}
+          E2E: ${{ steps.legs.outputs.E2E }}
+          E2E_JSON: results/e2e-results.json
         run: |
           icon() { case "$1" in success) echo "✅ Passed";; failure) echo "❌ Failed";; cancelled) echo "🚫 Cancelled";; *) echo "⏭️ Skipped";; esac; }
-          [ "$JOB_STATUS" = "success" ] && RESULT="✅ Passed" || RESULT="❌ $JOB_STATUS"
+          [ "$TEST_RESULT" = "success" ] && RESULT="✅ Passed" || RESULT="❌ $TEST_RESULT"
+          # Bảng chi tiết thu gọn của một bộ test (file do bước coverage tương ứng tạo).
+          details() {
+            [ -f "$2" ] || return 0
+            echo "<details><summary>$1</summary>"
+            echo
+            cat "$2"
+            echo
+            echo "</details>"
+            echo
+          }
           {
             echo "## 🧪 Web Test — $RESULT"
+            echo
+            echo "Unit, Integration và E2E chạy song song (3 runner)."
             echo
             echo "| Step | Result |"
             echo "|------|--------|"
             echo "| Install dependencies | $(icon "$INSTALL") |"
             echo "| Inline styles | $(icon "$INLINE_STYLES") |"
-            echo "| Bun Test | $(icon "$TESTS") |"
+            if [ "$SPLIT" = "true" ]; then
+              echo "| Unit test | $(icon "$TESTS_UNIT") |"
+              echo "| Integration test | $(icon "$TESTS_INTEGRATION") |"
+            else
+              echo "| Bun Test | $(icon "$TESTS_UNIT") |"
+            fi
             echo "| E2E (Playwright) | $(icon "$E2E") |"
             echo
             # Số liệu E2E từ reporter JSON: đạt / lỗi / chập chờn (đạt sau retry) / bỏ qua + test lỗi.
             if [ -f "$E2E_JSON" ]; then
-              jq -r '.stats | "**E2E:** ✅ \(.expected) đạt · ❌ \(.unexpected) lỗi · 🔁 \(.flaky) chập chờn · ⏭️ \(.skipped) bỏ qua · ⏱️ \((.duration / 60000) | floor) phút"' "$E2E_JSON"
-              FAILED=$(jq -r '[.. | objects | select(has("specs")) | .specs[] | select(.ok == false) | "- `\(.file):\(.line)` \(.title)"] | .[:20] | .[]' "$E2E_JSON")
+              jq -r '.stats | "**E2E (luồng sống còn `@critical`, Chromium):** ✅ \(.expected // 0) đạt · ❌ \(.unexpected // 0) lỗi · 🔁 \(.flaky // 0) chập chờn · ⏭️ \(.skipped // 0) bỏ qua · ⏱️ \(((.duration // 0) / 60000) | floor) phút"' "$E2E_JSON" \
+                || echo "**E2E:** không đọc được số liệu từ e2e-results.json"
+              FAILED=$(jq -r '[.. | objects | select(has("specs")) | .specs[] | select(.ok == false) | "- `\(.file):\(.line)` \(.title)"] | .[:20] | .[]' "$E2E_JSON" || true)
               if [ -n "$FAILED" ]; then
                 echo
-                echo "<details><summary>Test E2E lỗi (tối đa 20) — báo cáo đầy đủ ở artifact <code>web-e2e-report</code></summary>"
+                echo "<details><summary>Test E2E lỗi (tối đa 20) — ảnh chụp, video, trace ở artifact <code>web-e2e-report</code></summary>"
                 echo
                 echo "$FAILED"
                 echo
                 echo "</details>"
               fi
+              # Flaky = lỗi lần đầu, đạt khi retry. Không để "retry xanh" che lỗi: liệt kê công khai.
+              FLAKY=$(jq -r '[.. | objects | select(has("specs")) | .specs[] | select(any(.tests[]?; .status == "flaky")) | "- `\(.file):\(.line)` \(.title)"] | .[:20] | .[]' "$E2E_JSON" || true)
+              if [ -n "$FLAKY" ]; then
+                echo
+                echo "> [!WARNING]"
+                echo "> **Test E2E chập chờn** — lỗi ở lần chạy đầu, chỉ đạt khi retry. Không coi là xanh: xem trace/video của lần lỗi trong artifact \`web-e2e-report\` và sửa (hoặc ghi \`test.fixme\` kèm lý do)."
+                echo
+                echo "$FLAKY"
+              fi
+              echo
+            fi
+            # Bảng tổng quan coverage theo bộ test (mỗi bước coverage ghi một dòng).
+            if ls coverage-row-*.md > /dev/null 2>&1; then
+              echo "### 📊 Coverage theo bộ test"
+              echo
+              echo "| Bộ test | Line | Function | Branch | File đạt ngưỡng (≥ 80% line) |"
+              echo "|---------|------|----------|--------|------------------------------|"
+              for f in coverage-row-unit.md coverage-row-integration.md coverage-row-total.md coverage-row-e2e.md; do
+                if [ -f "$f" ]; then cat "$f"; fi
+              done
+              echo
+              echo "> Unit / Integration chỉ tính file mà bộ đó nạp tới. Tổng gộp unit + integration (mỗi dòng lấy số hit lớn nhất) là số chính của badge. E2E chỉ đo mã chạy trên trình duyệt (không SSR/Server Components), không cộng vào tổng."
               echo
             fi
             if [ -f code-coverage-results.md ]; then
-              sed 's/Code Coverage/Web Coverage/g' code-coverage-results.md
+              if [ "$SPLIT" = "true" ]; then
+                sed 's/^### Web Coverage —/### Web Coverage (unit + integration) —/' code-coverage-results.md
+              else
+                sed 's/Code Coverage/Web Coverage/g' code-coverage-results.md
+              fi
               echo
             fi
+            details "🧩 Unit Coverage — chi tiết" coverage-unit.md
+            details "🔗 Integration Coverage — chi tiết" coverage-integration.md
+            details "🌐 E2E Coverage (trình duyệt) — chi tiết" coverage-e2e.md
             CALLER=""
             [ -n "$CALLER_RUN_URL" ] && CALLER=" · [caller run](${CALLER_RUN_URL})"
             echo "<sub>🔗 [workflow run #${GITHUB_RUN_NUMBER}](${RUN_URL})${CALLER} · commit ${HEAD_SHA} · trigger: ${TRIGGER} · $(date -u '+%Y-%m-%d %H:%M UTC')</sub>"
@@ -466,7 +724,7 @@ jobs:
         if: always() && env.HEAD_SHA != ''
         env:
           GH_TOKEN: ${{ steps.report-token.outputs.token }}
-          STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
+          STATE: ${{ needs.test.result == 'success' && 'success' || 'failure' }}
         run: |
           gh api "repos/$MAIN_REPO/statuses/$HEAD_SHA" \
             -f state="$STATE" -f target_url="$RUN_URL" \
@@ -482,7 +740,7 @@ jobs:
         uses: actions/github-script@v9
         env:
           COMMENT_ID: ${{ needs.resolve.outputs.comment_id }}
-          CONCLUSION: ${{ job.status }}
+          CONCLUSION: ${{ needs.test.result }}
         with:
           github-token: ${{ steps.report-token.outputs.token }}
           script: |
