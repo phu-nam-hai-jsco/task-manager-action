@@ -5,8 +5,16 @@ Repo trung tâm chạy CI/CD cho hệ sinh thái task-manager trên org `phu-nam
 | Nhóm | Workflow | Cách kích hoạt |
 | ---- | -------- | -------------- |
 | **Test** | `test-web`, `test-dotnet`, `test-desktop`, `test-database` | Repo con gửi `repository_dispatch` sang đây (hoặc chạy tay) — test **chạy và lưu log ngay tại repo này** |
+| **Test định kỳ** | `test-web-nightly` | Hằng đêm 02:23 (giờ VN) trên nhánh `dev` của frontend, hoặc chạy tay |
 | **Phụ trợ test** | `test-report`, `update-coverage-badge`, `cleanup-runs` | Nhận báo cáo, cập nhật badge coverage, dọn lịch sử Actions |
 | **Publish / Claude** | `publish-docker-*`, `claude` | Reusable workflow (`workflow_call`) / `repository_dispatch` |
+
+**Test Web** chạy song song ba runner (matrix): unit (`test:unit:coverage`), integration
+(`test:integration:coverage`) và E2E (`e2e:pr` — chỉ luồng sống còn `@critical`, Chromium, bản production kèm
+coverage trình duyệt); job `report` gom kết quả, coverage theo từng bộ (unit / integration / tổng / E2E), danh sách
+test E2E lỗi và chập chờn (flaky) thành một comment trên PR. **Test Web Nightly** chạy toàn bộ E2E
+(`e2e:nightly`) trên Chromium, Firefox, WebKit và viewport di động / máy tính bảng, mỗi project một runner;
+test lỗi giữ ảnh chụp + video + trace.
 
 Với các reusable workflow (`publish-docker-*`, `test-report`), workflow chạy với **context của caller repo**
 (`github.repository`, `context.repo` = caller) — checkout, commit status, báo cáo đều nhắm vào caller repo.

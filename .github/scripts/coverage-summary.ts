@@ -6,7 +6,8 @@
  * `bun test` chỉ đo line + function (LCOV không có BRDA/BRF/BRH) nên báo cáo web dùng Function.
  *
  * Env:
- *   COVERAGE_LCOV     đường dẫn file LCOV (.info)
+ *   COVERAGE_LCOV     đường dẫn file LCOV (.info); nhiều file ngăn bằng dấu phẩy → gộp (mỗi dòng lấy
+ *                     số hit lớn nhất, vd unit + integration). File không tồn tại trong danh sách bị bỏ qua.
  *   COVERAGE_XML      đường dẫn file Cobertura XML (bắt buộc nếu không đặt COVERAGE_LCOV)
  *   REPORT_TITLE      tiêu đề, vd "Desktop Coverage" (mặc định "Coverage")
  *   GROUP_DEPTH       số cấp thư mục dùng làm "cụm" (mặc định 2)
@@ -14,6 +15,9 @@
  *   THRESHOLD_WARN    % dưới mức này coi là thiếu (mặc định 50)
  *   MAX_FILE_ROWS     số file cần bổ sung test hiển thị trong báo cáo PR (mặc định 40)
  *   OUTPUT_MD         file markdown cho comment PR (mặc định code-coverage-results.md)
+ *   OUTPUT_ROW        (tuỳ chọn) file ghi một dòng bảng tổng quan:
+ *                     `| ROW_LABEL | Line | Function | Branch | File đạt ngưỡng |`
+ *   ROW_LABEL         nhãn của dòng tổng quan (mặc định REPORT_TITLE)
  *   GITHUB_STEP_SUMMARY / GITHUB_OUTPUT  do Actions cấp (bảng đầy đủ + percentage=...)
  */
 import fs from 'node:fs'
@@ -53,14 +57,16 @@ type Group = {
 const newEntry = (): FileEntry => ({ lines: new Map(), branches: new Map(), functions: new Map() })
 
 const env = process.env
-const lcovPath = env.COVERAGE_LCOV
+const lcovPaths = (env.COVERAGE_LCOV ?? '')
+  .split(',')
+  .map((p) => p.trim())
+  .filter(Boolean)
 const xmlPath = env.COVERAGE_XML
-const useLcov = Boolean(lcovPath)
-const reportPath = lcovPath || xmlPath
-if (!reportPath || !fs.existsSync(reportPath)) {
-  console.log(
-    `::error::Không tìm thấy file coverage: ${reportPath ?? '(chưa đặt COVERAGE_LCOV / COVERAGE_XML)'}`,
-  )
+const useLcov = lcovPaths.length > 0
+const existingLcov = lcovPaths.filter((p) => fs.existsSync(p))
+if (useLcov ? existingLcov.length === 0 : !xmlPath || !fs.existsSync(xmlPath)) {
+  const wanted = useLcov ? lcovPaths.join(', ') : (xmlPath ?? '(chưa đặt COVERAGE_LCOV / COVERAGE_XML)')
+  console.log(`::error::Không tìm thấy file coverage: ${wanted}`)
   process.exit(1)
 }
 const title = env.REPORT_TITLE || 'Coverage'
@@ -111,7 +117,8 @@ const files = new Map<string, FileEntry>()
 let rootAttrs = ''
 
 if (useLcov) {
-  const lcov = fs.readFileSync(lcovPath as string, 'utf8')
+  // Nhiều file LCOV nối liền nhau: bản ghi cùng SF được gộp ở flushRecord (lấy max theo dòng/hàm).
+  const lcov = existingLcov.map((p) => fs.readFileSync(p, 'utf8')).join('\n')
   let curKey: string | null = null
   let curLines = new Map<string, number>()
   let curBranchHits = new Map<string, number>()
@@ -428,6 +435,17 @@ const full = [
 ].join('\n')
 
 fs.writeFileSync(outputMd, `${pr}\n`)
+if (env.OUTPUT_ROW) {
+  const cell = (p: number | null, c: number, t: number): string => (t ? `${icon(p)} ${fmt(p)} (${c}/${t})` : '—')
+  const row = [
+    env.ROW_LABEL || title,
+    cell(lineP, linesCovered, linesValid),
+    cell(functionP, functionsCovered, functionsValid),
+    cell(branchP, branchesCovered, branchesValid),
+    `${okFiles} / ${rows.length}`,
+  ]
+  fs.writeFileSync(env.OUTPUT_ROW, `| ${row.join(' | ')} |\n`)
+}
 if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${full}\n`)
 if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, `percentage=${lineP.toFixed(1)}\n`)
 console.log(

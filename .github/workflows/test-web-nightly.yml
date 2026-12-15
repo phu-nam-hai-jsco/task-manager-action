@@ -1,0 +1,199 @@
+name: Test Web Nightly
+# E2E đầy đủ hằng đêm cho frontend: TOÀN BỘ bộ Playwright (không chỉ `@critical` như PR) trên
+# Chromium, Firefox, WebKit và các viewport di động / máy tính bảng — mỗi project một runner
+# chạy song song. PR chỉ chạy luồng sống còn trên Chromium (test-web.yml) để nhanh.
+#
+# Test lỗi giữ ảnh chụp + video + Playwright trace (artifact `web-nightly-<project>`).
+# Retry tối đa 1 lần; test đạt sau retry (flaky) được liệt kê riêng trong Job Summary và artifact
+# `web-nightly-flaky` để theo dõi qua các đêm — không coi là xanh sạch.
+run-name: "Test Web Nightly · ${{ inputs.branch || 'dev' }} · ${{ github.event_name }}"
+
+on:
+  schedule:
+    # 19:23 UTC = 02:23 giờ Việt Nam, ngoài giờ làm việc.
+    - cron: '23 19 * * *'
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'Branch của work-management-frontend cần test'
+        required: false
+        type: string
+        default: dev
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-web-nightly-${{ inputs.branch || 'dev' }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    name: E2E nightly (${{ matrix.project }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: chromium
+            browser: chromium
+          - project: firefox
+            browser: firefox
+          - project: webkit
+            browser: webkit
+          - project: mobile-chrome
+            browser: chromium
+          - project: mobile-safari
+            browser: webkit
+          - project: tablet
+            browser: webkit
+    steps:
+      # Token ngắn hạn từ GitHub App (giống test-web.yml), chỉ đọc repo frontend.
+      - name: Create read token
+        id: read-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: phu-nam-hai-jsco
+          repositories: work-management-frontend
+          permission-contents: read
+
+      - name: Checkout Frontend Repository
+        uses: actions/checkout@v7
+        with:
+          repository: phu-nam-hai-jsco/work-management-frontend
+          ref: ${{ inputs.branch || 'dev' }}
+          fetch-depth: 1
+          token: ${{ steps.read-token.outputs.token }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.5"
+
+      - name: Cache Bun & Next.js build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.bun/install/cache
+            .next/cache
+          key: ${{ runner.os }}-bun-nextjs-nightly-${{ hashFiles('**/bun.lock', '**/next.config.ts') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-nextjs-e2e-
+            ${{ runner.os }}-bun-nextjs-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # Branch chưa có `e2e:nightly` (chưa hỗ trợ nhiều trình duyệt) → bỏ qua, không làm đỏ.
+      - name: Detect nightly suite
+        id: check
+        run: |
+          if jq -e '.scripts["e2e:nightly"]' package.json > /dev/null; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "playwright=$(bunx playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Branch chưa có script e2e:nightly — bỏ qua"
+          fi
+
+      - name: Cache Playwright browsers
+        if: steps.check.outputs.enabled == 'true'
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ matrix.browser }}-${{ steps.check.outputs.playwright }}
+
+      - name: Install Playwright ${{ matrix.browser }}
+        if: steps.check.outputs.enabled == 'true'
+        run: bunx playwright install --with-deps ${{ matrix.browser }}
+
+      # `e2e:nightly` = E2E_ALL_BROWSERS=1 + bản production; `--project` chọn đúng project của leg.
+      - name: Run E2E (${{ matrix.project }})
+        id: e2e
+        if: steps.check.outputs.enabled == 'true'
+        env:
+          CI: 'true'
+          PLAYWRIGHT_JSON_OUTPUT_NAME: e2e-results.json
+        run: bun run e2e:nightly --project=${{ matrix.project }} --reporter=list,html,json
+
+      - name: Upload report (screenshot + video + trace của test lỗi)
+        if: ${{ !cancelled() && steps.e2e.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-nightly-${{ matrix.project }}
+          path: |
+            playwright-report
+            test-results
+            e2e-results.json
+          retention-days: 14
+          if-no-files-found: ignore
+
+  summary:
+    name: Nightly summary
+    needs: e2e
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download results
+        uses: actions/download-artifact@v8
+        with:
+          pattern: web-nightly-*
+          path: results
+
+      # Bảng theo project + danh sách test lỗi và test chập chờn (flaky) → Job Summary;
+      # danh sách flaky lưu thành artifact để so qua các đêm.
+      - name: Build summary
+        env:
+          BRANCH: ${{ inputs.branch || 'dev' }}
+        run: |
+          shopt -s nullglob
+          {
+            echo "## 🌙 Test Web Nightly — $BRANCH"
+            echo
+            echo "| Project | ✅ Đạt | ❌ Lỗi | 🔁 Chập chờn | ⏭️ Bỏ qua | ⏱️ Phút |"
+            echo "|---------|-------|-------|-------------|-----------|---------|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          : > flaky.md
+          : > failed.md
+          for dir in results/web-nightly-*/; do
+            project=$(basename "$dir"); project=${project#web-nightly-}
+            json="$dir/e2e-results.json"
+            if [ ! -f "$json" ]; then
+              echo "| \`$project\` | — | — | — | — | không có kết quả |" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            jq -r --arg p "$project" '.stats | "| `\($p)` | \(.expected // 0) | \(.unexpected // 0) | \(.flaky // 0) | \(.skipped // 0) | \(((.duration // 0) / 60000) | floor) |"' "$json" >> "$GITHUB_STEP_SUMMARY"
+            jq -r --arg p "$project" '.. | objects | select(has("specs")) | .specs[] | select(.ok == false) | "- [\($p)] `\(.file):\(.line)` \(.title)"' "$json" >> failed.md || true
+            jq -r --arg p "$project" '.. | objects | select(has("specs")) | .specs[] | select(any(.tests[]?; .status == "flaky")) | "- [\($p)] `\(.file):\(.line)` \(.title)"' "$json" >> flaky.md || true
+          done
+          {
+            echo
+            if [ -s failed.md ]; then
+              echo "### ❌ Test lỗi"
+              echo
+              cat failed.md
+              echo
+            fi
+            if [ -s flaky.md ]; then
+              echo "### 🔁 Test chập chờn (lỗi lần đầu, đạt khi retry — cần sửa)"
+              echo
+              cat flaky.md
+              echo
+            fi
+            echo "Ảnh chụp, video và Playwright trace của test lỗi: artifact \`web-nightly-<project>\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload flaky list
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-nightly-flaky
+          path: |
+            flaky.md
+            failed.md
+          retention-days: 90
+          if-no-files-found: ignore
