@@ -392,7 +392,7 @@ jobs:
       # quyền, CRUD chính, upload/import) trên bản production (next build + next start) kèm coverage
       # trình duyệt → coverage/e2e/lcov.info. Toàn bộ bộ E2E + Firefox/WebKit/viewport chạy nightly
       # (test-web-nightly.yml). CI=true → Playwright retry tối đa 1 lần; test đạt sau retry là
-      # `flaky` và được liệt kê riêng trong báo cáo (không coi là xanh sạch).
+      # `flaky`, được liệt kê riêng trong báo cáo và (repo bật `failOnFlakyTests`) làm bước E2E đỏ.
       # Branch cũ: `e2e:prod:coverage` rồi `e2e:prod` (toàn bộ, không coverage).
       - name: Run E2E (Playwright)
         id: e2e
@@ -685,7 +685,7 @@ jobs:
               if [ -n "$FLAKY" ]; then
                 echo
                 echo "> [!WARNING]"
-                echo "> **Test E2E chập chờn** — lỗi ở lần chạy đầu, chỉ đạt khi retry. Không coi là xanh: xem trace/video của lần lỗi trong artifact \`web-e2e-report\` và sửa (hoặc ghi \`test.fixme\` kèm lý do)."
+                echo "> **Test E2E chập chờn** — lỗi ở lần chạy đầu, chỉ đạt khi retry. Không coi là xanh (repo bật \`failOnFlakyTests\` thì bước E2E đỏ): xem trace/video của lần lỗi trong artifact \`web-e2e-report\` và sửa (hoặc ghi \`test.fixme\` kèm lý do)."
                 echo
                 echo "$FLAKY"
               fi
