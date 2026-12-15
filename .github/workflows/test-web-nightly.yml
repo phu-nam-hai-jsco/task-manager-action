@@ -5,7 +5,8 @@ name: Test Web Nightly
 #
 # Test lỗi giữ ảnh chụp + video + Playwright trace (artifact `web-nightly-<project>`).
 # Retry tối đa 1 lần; test đạt sau retry (flaky) được liệt kê riêng trong Job Summary và artifact
-# `web-nightly-flaky` để theo dõi qua các đêm — không coi là xanh sạch.
+# `web-nightly-flaky` để theo dõi qua các đêm — không coi là xanh sạch (repo bật `failOnFlakyTests`
+# thì leg có test flaky đỏ luôn).
 run-name: "Test Web Nightly · ${{ inputs.branch || 'dev' }} · ${{ github.event_name }}"
 
 on:
