@@ -73,13 +73,16 @@ jobs:
         with:
           bun-version: "1.4.5"
 
-      - name: Cache Bun & Next.js build
-        uses: actions/cache@v6
+      # Chỉ ĐỌC cache (restore), không ghi: workflow chạy ở context nhánh mặc định (schedule /
+      # workflow_dispatch) sau khi checkout mã frontend — ghi cache ở đây có thể đầu độc cache
+      # của các run khác (CodeQL "cache poisoning"). Nightly không cần nhanh.
+      - name: Restore Bun & Next.js cache
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.bun/install/cache
             .next/cache
-          key: ${{ runner.os }}-bun-nextjs-nightly-${{ hashFiles('**/bun.lock', '**/next.config.ts') }}
+          key: ${{ runner.os }}-bun-nextjs-e2e-${{ hashFiles('**/bun.lock', '**/next.config.ts') }}
           restore-keys: |
             ${{ runner.os }}-bun-nextjs-e2e-
             ${{ runner.os }}-bun-nextjs-
@@ -99,9 +102,9 @@ jobs:
             echo "::notice::Branch chưa có script e2e:nightly — bỏ qua"
           fi
 
-      - name: Cache Playwright browsers
+      - name: Restore Playwright browsers
         if: steps.check.outputs.enabled == 'true'
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-playwright-${{ matrix.browser }}-${{ steps.check.outputs.playwright }}
