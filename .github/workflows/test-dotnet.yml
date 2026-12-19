@@ -175,7 +175,7 @@ jobs:
     timeout-minutes: 30
     services:
       mariadb:
-        image: mariadb:11.4
+        image: mariadb:11.8
         env:
           MARIADB_RANDOM_ROOT_PASSWORD: "1"
           MARIADB_DATABASE: qlcv_test
