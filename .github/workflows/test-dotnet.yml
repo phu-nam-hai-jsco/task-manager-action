@@ -168,24 +168,16 @@ jobs:
             core.setOutput('caller_run_url', process.env.CALLER_RUN_URL);
             core.setOutput('trigger', process.env.TRIGGER);
 
-  test:
-    name: Build & Test
+  build:
+    name: Build server
     needs: resolve
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    services:
-      mariadb:
-        image: mariadb:11.4
-        env:
-          MARIADB_RANDOM_ROOT_PASSWORD: "1"
-          MARIADB_DATABASE: qlcv_test
-          MARIADB_USER: qlcv
-          MARIADB_PASSWORD: ci_test
-        ports:
-          - 3306/tcp
-        options: >-
-          --health-cmd="healthcheck.sh --connect --innodb_initialized"
-          --health-interval=5s --health-timeout=5s --health-retries=20
+    timeout-minutes: 20
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      sha: ${{ steps.checkout.outputs.commit }}
+      restore: ${{ steps.restore.outcome }}
+      build: ${{ steps.build.outcome }}
     env:
       PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
       HEAD_SHA: ${{ needs.resolve.outputs.ref }}
@@ -276,6 +268,7 @@ jobs:
       # Repo server đã đổi tên quan-ly-cong-viec-server → work-management-server: nhận cả tên cũ,
       # nếu không PR của repo server sẽ bị test nhầm `main` thay vì head của PR.
       - name: Checkout Server Repository
+        id: checkout
         uses: actions/checkout@v7
         with:
           repository: phu-nam-hai-jsco/work-management-server
@@ -323,12 +316,207 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Run tests
-        id: tests
-        working-directory: ${{ env.DOTNET_DIR }}
+      - name: Plan test matrix
+        id: plan
+        run: |
+          bun test ./.ci-scripts/.github/scripts/dotnet-tests.test.ts ./.ci-scripts/.github/scripts/dotnet-matrix.test.ts
+          bun .ci-scripts/.github/scripts/dotnet-matrix.ts plan
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: server-build
+          path: artifacts/bin/
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  test:
+    name: .NET (${{ matrix.name }})
+    needs: [resolve, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.build.outputs.matrix) }}
+    services:
+      mariadb:
+        image: ${{ matrix.suite == 'Integration' && 'mariadb:11.4' || '' }}
+        env:
+          MARIADB_RANDOM_ROOT_PASSWORD: "1"
+          MARIADB_DATABASE: qlcv_test
+          MARIADB_USER: qlcv
+          MARIADB_PASSWORD: ci_test
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      DOTNET_DIR: .
+      LEG: ${{ matrix.name }}
+      PROJECT: ${{ matrix.path }}
+    steps:
+      - name: Resolve source repository
+        id: source
+        shell: bash
+        env:
+          SOURCE_REPOSITORY: ${{ needs.resolve.outputs.source_repository || github.repository }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$SOURCE_REPOSITORY" =~ ^(TanNhatCMS|phu-nam-hai-jsco)/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::Source repository is not allowed."
+            exit 1
+          fi
+
+          echo "owner=${SOURCE_REPOSITORY%%/*}" >> "$GITHUB_OUTPUT"
+          echo "name=${SOURCE_REPOSITORY#*/}" >> "$GITHUB_OUTPUT"
+
+      - name: Create read token
+        id: read-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ steps.source.outputs.owner }}
+          permission-contents: read
+
+      - name: Checkout Server Repository
+        uses: actions/checkout@v7
+        with:
+          repository: phu-nam-hai-jsco/work-management-server
+          ref: ${{ needs.build.outputs.sha }}
+          fetch-depth: 1
+          token: ${{ steps.read-token.outputs.token }}
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          # Lấy SDK theo global.json của repo server (net11.0 cần SDK 11).
+          global-json-file: ${{ env.DOTNET_DIR }}/global.json
+          # Bỏ bước tự cài runtime LTS (.NET 10) — test chạy hoàn toàn trên .NET 11 của SDK.
+          skip-lts-prepass: true
+          # Cache ~/.nuget/packages, khoá theo hash các packages.lock.json của repo server.
+          # Chỉ bật khi ref đang test đã có lock file: setup-dotnet báo lỗi nếu bật cache mà
+          # không tìm thấy lock (nhánh cũ / trước khi bật RestorePackagesWithLockFile).
+          cache: ${{ hashFiles('**/packages.lock.json') != '' }}
+          cache-dependency-path: ${{ env.DOTNET_DIR }}/**/packages.lock.json
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.5.0"
+
+      # Script dựng báo cáo coverage dùng chung (desktop / web / .NET). Chạy trong repo này thì lấy
+      # đúng commit đang chạy; được repo khác gọi (workflow_call) thì lấy từ main.
+      - name: Checkout coverage report script
+        uses: actions/checkout@v7
+        with:
+          repository: phu-nam-hai-jsco/task-manager-action
+          ref: ${{ github.repository == 'phu-nam-hai-jsco/task-manager-action' && github.sha || 'main' }}
+          path: .ci-scripts
+          sparse-checkout: .github/scripts
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Restore test SDK and collectors
+        run: dotnet restore "$PROJECT"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: server-build
+          path: artifacts/bin/
+
+      - name: Run project or shard
         env:
           QLCV_TEST_MYSQL: Server=127.0.0.1;Port=${{ job.services.mariadb.ports['3306'] }};Database=qlcv_test;User ID=qlcv;Password=ci_test
-        run: python3 .ci-scripts/.github/scripts/dotnet-tests.py
+        run: bun .ci-scripts/.github/scripts/dotnet-matrix.ts run
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: dotnet-result-${{ matrix.name }}
+          path: coverage/
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  report:
+    name: .NET Test report
+    needs: [resolve, build, test]
+    if: always() && !cancelled() && needs.resolve.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
+      HEAD_SHA: ${{ needs.resolve.outputs.ref }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      # Caller repo context (reusable workflow chạy với context của caller)
+      MAIN_REPO: ${{ needs.resolve.outputs.source_repository || github.repository }}
+      STATUS_CONTEXT: .NET Test
+      # Repo server được checkout ở thư mục gốc (standalone)
+      DOTNET_DIR: .
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+    steps:
+      - name: Resolve source repository
+        id: source
+        shell: bash
+        env:
+          SOURCE_REPOSITORY: ${{ needs.resolve.outputs.source_repository || github.repository }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! "$SOURCE_REPOSITORY" =~ ^(TanNhatCMS|phu-nam-hai-jsco)/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::Source repository is not allowed."
+            exit 1
+          fi
+
+          echo "owner=${SOURCE_REPOSITORY%%/*}" >> "$GITHUB_OUTPUT"
+          echo "name=${SOURCE_REPOSITORY#*/}" >> "$GITHUB_OUTPUT"
+
+      - name: Create report token
+        id: report-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ steps.source.outputs.owner }}
+          repositories: ${{ steps.source.outputs.name }}
+          permission-contents: write
+          permission-statuses: write
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.5.0"
+
+      # Script dựng báo cáo coverage dùng chung (desktop / web / .NET). Chạy trong repo này thì lấy
+      # đúng commit đang chạy; được repo khác gọi (workflow_call) thì lấy từ main.
+      - name: Checkout coverage report script
+        uses: actions/checkout@v7
+        with:
+          repository: phu-nam-hai-jsco/task-manager-action
+          ref: ${{ github.repository == 'phu-nam-hai-jsco/task-manager-action' && github.sha || 'main' }}
+          path: .ci-scripts
+          sparse-checkout: .github/scripts
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: dotnet-result-*
+          merge-multiple: true
+          path: coverage/
+
+      - name: Collect all project results
+        id: tests
+        if: always() && !cancelled()
+        env:
+          MATRIX_STATUS: ${{ needs.test.result }}
+        run: |
+          bun .ci-scripts/.github/scripts/dotnet-matrix.ts report
+          test "$MATRIX_STATUS" = success
 
       - name: Merge coverage reports
         if: always() && !cancelled() && steps.tests.outcome != 'skipped'
@@ -416,9 +604,9 @@ jobs:
           JOB_STATUS: ${{ job.status }}
           TRIGGER: ${{ needs.resolve.outputs.trigger }}
           CALLER_RUN_URL: ${{ needs.resolve.outputs.caller_run_url }}
-          RESTORE: ${{ steps.restore.outcome }}
-          BUILD: ${{ steps.build.outcome }}
-          TESTS: ${{ steps.tests.outcome }}
+          RESTORE: ${{ needs.build.outputs.restore }}
+          BUILD: ${{ needs.build.outputs.build }}
+          TESTS: ${{ needs.test.result }}
         run: |
           icon() { case "$1" in success) echo "✅ Passed";; failure) echo "❌ Failed";; cancelled) echo "🚫 Cancelled";; *) echo "⏭️ Skipped";; esac; }
           [ "$JOB_STATUS" = "success" ] && RESULT="✅ Passed" || RESULT="❌ $JOB_STATUS"
