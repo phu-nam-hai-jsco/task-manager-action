@@ -339,8 +339,12 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.build.outputs.matrix) }}
     services:
+      redis:
+        image: ${{ contains(matrix.filter, 'Name~QuanLyCongViec.Application.UnitTests.Scheduler.') && 'redis:7-alpine' || '' }}
+        ports:
+          - 6379:6379
       mariadb:
-        image: ${{ matrix.suite == 'Integration' && 'mariadb:11.4' || '' }}
+        image: ${{ matrix.suite == 'Integration' && 'mariadb:12.3.3' || '' }}
         env:
           MARIADB_RANDOM_ROOT_PASSWORD: "1"
           MARIADB_DATABASE: qlcv_test
@@ -418,6 +422,24 @@ jobs:
           sparse-checkout: .github/scripts
           fetch-depth: 1
           persist-credentials: false
+
+      - name: Create backup read token
+        if: matrix.suite == 'Integration'
+        id: backup-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: phu-nam-hai-jsco
+          repositories: task-manager-database
+          permission-contents: read
+
+      - name: Verify backup and import schema
+        if: matrix.suite == 'Integration'
+        env:
+          BACKUP_TOKEN: ${{ steps.backup-token.outputs.token }}
+          MARIADB_SERVICE: ${{ job.services.mariadb.id }}
+        run: bun .ci-scripts/.github/scripts/restore-test-db.ts
 
       - name: Restore test SDK and collectors
         run: dotnet restore "$PROJECT"
