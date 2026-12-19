@@ -172,7 +172,20 @@ jobs:
     name: Build & Test
     needs: resolve
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_RANDOM_ROOT_PASSWORD: "1"
+          MARIADB_DATABASE: qlcv_test
+          MARIADB_USER: qlcv
+          MARIADB_PASSWORD: ci_test
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
     env:
       PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
       HEAD_SHA: ${{ needs.resolve.outputs.ref }}
@@ -293,20 +306,6 @@ jobs:
         working-directory: ${{ env.DOTNET_DIR }}
         run: dotnet build --no-restore --configuration Release
 
-      - name: Run tests
-        id: tests
-        working-directory: ${{ env.DOTNET_DIR }}
-        run: dotnet test --no-build --configuration Release --verbosity normal --logger "trx;LogFileName=test-results.trx" --collect:"XPlat Code Coverage" --results-directory ./coverage
-
-      - name: Merge coverage reports
-        id: merge
-        working-directory: ${{ env.DOTNET_DIR }}
-        run: |
-          dotnet tool install --global dotnet-reportgenerator-globaltool
-          # Bỏ code do compiler/source generator sinh ra (artifacts/obj, obj): không phải code viết tay nên không tính coverage
-          reportgenerator -reports:"coverage/**/coverage.cobertura.xml" -targetdir:"coverage/merged" -reporttypes:"Cobertura" \
-            -filefilters:"-*/artifacts/obj/*;-*/obj/*"
-
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
@@ -322,16 +321,57 @@ jobs:
           path: .ci-scripts
           sparse-checkout: .github/scripts
           fetch-depth: 1
+          persist-credentials: false
+
+      - name: Run tests
+        id: tests
+        working-directory: ${{ env.DOTNET_DIR }}
+        env:
+          QLCV_TEST_MYSQL: Server=127.0.0.1;Port=${{ job.services.mariadb.ports['3306'] }};Database=qlcv_test;User ID=qlcv;Password=ci_test
+        run: python3 .ci-scripts/.github/scripts/dotnet-tests.py
+
+      - name: Merge coverage reports
+        if: always() && !cancelled() && steps.tests.outcome != 'skipped'
+        id: merge
+        working-directory: ${{ env.DOTNET_DIR }}
+        run: |
+          dotnet tool install --global dotnet-reportgenerator-globaltool
+          # Bỏ code do compiler/source generator sinh ra (artifacts/obj, obj): không phải code viết tay nên không tính coverage
+          reportgenerator -reports:"coverage/**/coverage.cobertura.xml" -targetdir:"coverage/merged" -reporttypes:"Cobertura" \
+            -filefilters:"-*/artifacts/obj/*;-*/obj/*"
 
       # Báo cáo chi tiết: tổng Line/Function/Branch (bun test không đo branch → bảng dùng Function), bảng theo cụm, file cần bổ sung test (comment PR) và
       # bảng đầy đủ mọi file (Job Summary). Ngưỡng: ✅ ≥ 80% · ⚠️ 50–79% · ❌ < 50% (line coverage).
       - name: Code Coverage Summary & Extract percentage
+        if: always() && !cancelled() && steps.merge.outcome == 'success'
         id: coverage
         env:
           COVERAGE_XML: ${{ env.DOTNET_DIR }}/coverage/merged/Cobertura.xml
           REPORT_TITLE: Dotnet Coverage
           GROUP_DEPTH: '2'
         run: bun .ci-scripts/.github/scripts/coverage-summary.ts
+
+      - name: Coverage by test suite
+        if: always() && !cancelled() && steps.merge.outcome == 'success'
+        run: |
+          echo '### Coverage by suite' > suite-coverage.md
+          echo >> suite-coverage.md
+          echo '| Suite | Lines | Functions | Branches | Files ≥ 80% |' >> suite-coverage.md
+          echo '| --- | --- | --- | --- | --- |' >> suite-coverage.md
+          for suite in Unit Integration Functional E2E Acceptance; do
+            if ! find "coverage/$suite" -name coverage.cobertura.xml -print -quit | grep -q .; then
+              echo "| $suite | — | — | — | — |" >> suite-coverage.md
+              continue
+            fi
+            reportgenerator -reports:"coverage/$suite/**/coverage.cobertura.xml" \
+              -targetdir:"coverage/merged/$suite" -reporttypes:Cobertura \
+              -filefilters:"-*/artifacts/obj/*;-*/obj/*"
+            COVERAGE_XML="coverage/merged/$suite/Cobertura.xml" REPORT_TITLE="$suite Coverage" \
+              ROW_LABEL="$suite" OUTPUT_ROW="coverage/$suite.md" OUTPUT_MD="coverage/merged/$suite/report.md" \
+              GITHUB_STEP_SUMMARY='' bun .ci-scripts/.github/scripts/coverage-summary.ts
+            cat "coverage/$suite.md" >> suite-coverage.md
+          done
+          cat suite-coverage.md >> "$GITHUB_STEP_SUMMARY"
 
       # Badge Gist được cập nhật ở workflow riêng (update-coverage-badge.yml): ở đây chỉ lưu số liệu
       # khi test head của main thành công, workflow kia tải artifact này rồi ghi lên Gist.
@@ -366,7 +406,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: coverage-reports
-          path: ${{ env.DOTNET_DIR }}/coverage/merged/Cobertura.xml
+          path: ${{ env.DOTNET_DIR }}/coverage/merged/
           retention-days: 7
           if-no-files-found: ignore
 
@@ -391,6 +431,13 @@ jobs:
             echo "| Build | $(icon "$BUILD") |"
             echo "| Tests | $(icon "$TESTS") |"
             echo
+            if [ -f dotnet-results.md ]; then
+              cat dotnet-results.md
+            fi
+            if [ -f suite-coverage.md ]; then
+              cat suite-coverage.md
+              echo
+            fi
             if [ -f code-coverage-results.md ]; then
               sed 's/Code Coverage/Dotnet Coverage/g' code-coverage-results.md
               echo
