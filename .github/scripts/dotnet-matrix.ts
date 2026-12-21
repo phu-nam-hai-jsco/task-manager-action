@@ -51,10 +51,11 @@ if (import.meta.main) {
     if (!leg) throw new Error('Unknown matrix leg')
     const directory = `${process.cwd()}/coverage/${leg.suite}/${leg.name}`
     const child = Bun.spawn([
-      'dotnet', 'test', leg.path, '--no-build', '-c', 'Release',
-      ...(leg.filter ? ['--filter', leg.filter] : []),
-      '--logger', 'trx;LogFileName=results.trx', '--collect:XPlat Code Coverage',
-      '--results-directory', directory,
+      'dotnet', 'vstest', `artifacts/bin/${leg.project}/release/QuanLyCongViec.${leg.project}.dll`,
+      '--TestAdapterPath:server-build/collector',
+      ...(leg.filter ? [`--TestCaseFilter:${leg.filter}`] : []),
+      '--Logger:trx;LogFileName=results.trx', '--Collect:XPlat Code Coverage',
+      `--ResultsDirectory:${directory}`,
     ], { stdout: 'inherit', stderr: 'inherit' })
     if (await child.exited !== 0) throw new Error(`${leg.name} failed`)
     const result = parseTrx(await Bun.file(`${directory}/results.trx`).text())
