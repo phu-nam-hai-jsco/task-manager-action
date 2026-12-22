@@ -36,17 +36,28 @@ jobs:
       - name: Probe
         shell: pwsh
         run: |
+          $exe = "$env:GITHUB_WORKSPACE\app\work-management.exe"
           $env:API_BASE_URL = 'http://127.0.0.1:9'
-          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
-          $env:WEBVIEW2_USER_DATA_FOLDER = "$env:RUNNER_TEMP\wv"
-          $p = Start-Process "$env:GITHUB_WORKSPACE\app\work-management.exe" -WorkingDirectory "$env:GITHUB_WORKSPACE\app" -PassThru
-          Start-Sleep 30
-          "ELEVATED: " + ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')
-          "EXITED: $($p.HasExited)"
-          Get-CimInstance Win32_Process | Where-Object { $_.Name -in 'msedgewebview2.exe','work-management.exe' -and $_.CommandLine -notmatch '--type=' } | ForEach-Object { "CMD[$($_.ProcessId)<$($_.ParentProcessId)] $($_.CommandLine)" }
-          Get-NetTCPConnection -State Listen | Where-Object LocalPort -gt 1024 | ForEach-Object { "LISTEN $($_.LocalAddress):$($_.LocalPort) pid $($_.OwningProcess) $((Get-Process -Id $_.OwningProcess).Name)" }
-          Get-ChildItem $env:RUNNER_TEMP, "$env:LOCALAPPDATA\com.phunamhai.work.e2e" -Recurse -Depth 4 -Filter DevToolsActivePort -ErrorAction SilentlyContinue | ForEach-Object { "DTAP $($_.FullName): $(Get-Content $_.FullName -First 1)" }
-          "WVDIR exists: $(Test-Path $env:WEBVIEW2_USER_DATA_FOLDER)"
-          Get-ChildItem 'C:\Program Files (x86)\Microsoft\EdgeWebView\Application' | Select-Object -ExpandProperty Name
-          foreach ($k in 'HKLM:\SOFTWARE\Policies\Microsoft\Edge','HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2') { "POLICY $k"; Get-ItemProperty $k -ErrorAction SilentlyContinue | Out-String }
-          taskkill /PID $p.Id /T /F
+          function Probe($name, $start) {
+            $env:WEBVIEW2_USER_DATA_FOLDER = "$env:PUBLIC\wv-$name"
+            & $start
+            Start-Sleep 14
+            $w = Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'msedgewebview2.exe' -and $_.CommandLine -notmatch '--type=' -and $_.CommandLine -match 'work-management' }
+            "RESULT $name webview=$([bool]$w) flag=$([bool]($w.CommandLine -match 'remote-debugging-port')) listen=$([bool](Get-NetTCPConnection -State Listen -LocalPort 9333 -ErrorAction SilentlyContinue))"
+            Get-Process work-management -ErrorAction SilentlyContinue | ForEach-Object { taskkill /PID $_.Id /T /F | Out-Null }
+            Start-Sleep 2
+          }
+          $flag = '--remote-debugging-port=9333'
+          $sub = 'SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $flag
+          Probe 'env-admin' { Start-Process $exe }
+          Probe 'env-user' { runas /trustlevel:0x20000 $exe }
+          Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+          foreach ($h in 'HKCU','HKLM') {
+            New-Item "${h}:\$sub" -Force | Out-Null
+            Set-ItemProperty "${h}:\$sub" 'work-management.exe' $flag
+            Probe "reg-$h" { Start-Process $exe }
+            Remove-Item "${h}:\$sub" -Force
+          }
+          Probe 'none' { Start-Process $exe }
+          exit 0
