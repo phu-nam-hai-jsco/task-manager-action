@@ -1050,7 +1050,8 @@ jobs:
           bun run "$SCRIPT" --reporter=list,html,json
 
       - name: Upload report (ảnh cửa sổ + log app của test lỗi)
-        if: ${{ !cancelled() && steps.e2e.outcome != 'skipped' }}
+        # `always()`: job bị hủy/quá giờ vẫn giữ bằng chứng.
+        if: ${{ always() && steps.e2e.outcome != 'skipped' }}
         uses: actions/upload-artifact@v7
         with:
           name: desktop-e2e-report
