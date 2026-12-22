@@ -1,0 +1,29 @@
+name: Test Desktop Nightly
+# Chạy đủ hằng đêm cho desktop: test Rust, coverage, build và TOÀN BỘ E2E app thật (PR chỉ chạy
+# `@critical`). Dùng lại test-desktop.yml nên kết quả cũng nằm ở commit status của commit được test.
+run-name: "Test Desktop Nightly · ${{ inputs.branch || 'dev' }} · ${{ github.event_name }}"
+
+on:
+  schedule:
+    # 19:53 UTC = 02:53 giờ Việt Nam, sau Test Web Nightly 30 phút.
+    - cron: '53 19 * * *'
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'Branch của task-manager-desktop cần test'
+        required: false
+        type: string
+        default: dev
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    uses: ./.github/workflows/test-desktop.yml
+    with:
+      source_repository: phu-nam-hai-jsco/task-manager-desktop
+      ref: ${{ inputs.branch || 'dev' }}
+      trigger: nightly
+      e2e: full
+    secrets: inherit

@@ -12,6 +12,11 @@ on:
     types: [test-desktop]
   workflow_dispatch:
     inputs:
+      e2e:
+        description: 'Bộ E2E app thật: `critical` (mặc định, như PR) hoặc `full` (nightly)'
+        type: string
+        required: false
+        default: 'critical'
       source_repository:
         description: 'Repo chứa source (owner/name)'
         required: true
@@ -36,6 +41,11 @@ on:
         type: string
   workflow_call:
     inputs:
+      e2e:
+        description: 'Bộ E2E app thật: `critical` (mặc định, như PR) hoặc `full` (nightly)'
+        type: string
+        required: false
+        default: 'critical'
       ref:
         description: 'Git ref của repo gọi cần checkout/test/build'
         type: string
@@ -280,6 +290,16 @@ jobs:
         with:
           bun-version: "1.5.0"
 
+      # Script dựng báo cáo theo suite: chọn ref như job coverage.
+      - name: Checkout test report script
+        uses: actions/checkout@v7
+        with:
+          repository: phu-nam-hai-jsco/task-manager-action
+          ref: ${{ github.repository == 'phu-nam-hai-jsco/task-manager-action' && github.sha || 'main' }}
+          path: .ci-scripts
+          sparse-checkout: .github/scripts
+          fetch-depth: 1
+
       # Kiến trúc mới: frontend được đóng gói thành `work-management-frontend.exe` (next-bun-compile)
       # chỉ ở bước bundle; tauri.conf `build.frontendDist` = ./empty-frontend nên `cargo test`
       # (generate_context!) không cần checkout/build frontend nữa.
@@ -325,7 +345,40 @@ jobs:
         working-directory: ${{ env.DESKTOP_ROOT }}
         env:
           RUSTFLAGS: ''
-        run: cargo test --workspace --all-features
+        # `--no-fail-fast`: suite lỗi không chặn các suite sau, báo cáo luôn đủ mọi suite.
+        run: cargo test --workspace --all-features --no-fail-fast 2>&1 | tee "$GITHUB_WORKSPACE/cargo-test.log"
+
+      # Branch cũ chưa có test cho script đóng gói → bỏ qua.
+      - name: Run packaging script tests
+        id: script_tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        working-directory: ${{ env.DESKTOP_ROOT }}
+        run: |
+          if jq -e '.scripts["test:scripts"]' package.json > /dev/null; then
+            bun run test:scripts
+          else
+            echo "::notice::Branch chưa có script test:scripts — bỏ qua"
+          fi
+
+      - name: Build suite report
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        env:
+          SCRIPT_TESTS: ${{ steps.script_tests.outcome }}
+        run: |
+          bun test ./.ci-scripts/.github/scripts/desktop-tests.test.ts
+          bun .ci-scripts/.github/scripts/desktop-tests.ts
+          if [ "$SCRIPT_TESTS" = "failure" ]; then
+            printf '❌ Test script đóng gói (`bun run test:scripts`) lỗi — xem log.\n\n' | tee -a desktop-results.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload suite report (for report job)
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-test-summary
+          path: desktop-results.md
+          retention-days: 1
+          if-no-files-found: ignore
 
   # Coverage chạy trên Windows — cùng nền tảng với bản phát hành (exe) và job `test`, để code chỉ
   # biên dịch trên một nền tảng không làm đỏ CI ở nơi khác. Trên Windows/MSVC phải tắt debug info
@@ -485,7 +538,7 @@ jobs:
   # và một comment báo cáo trên PR của repo gọi.
   report:
     name: Report
-    needs: [resolve, test, coverage, build]
+    needs: [resolve, test, coverage, build, e2e]
     if: always() && needs.resolve.result == 'success'
     runs-on: ubuntu-latest
     env:
@@ -497,8 +550,10 @@ jobs:
       TEST_RESULT: ${{ needs.test.result }}
       COVERAGE_RESULT: ${{ needs.coverage.result }}
       BUILD_RESULT: ${{ needs.build.result }}
-      # Test (Windows) phải xanh; coverage được phép skipped (không có PR / không phải main).
-      CONCLUSION: ${{ (needs.test.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.coverage.result)) && 'success' || 'failure' }}
+      E2E_RESULT: ${{ needs.e2e.result }}
+      # Test (Windows) phải xanh; coverage và E2E được phép skipped (branch cũ chưa có E2E, hoặc build
+      # lỗi — đã báo ở commit status "Desktop Build").
+      CONCLUSION: ${{ (needs.test.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.coverage.result) && contains(fromJSON('["success","skipped"]'), needs.e2e.result)) && 'success' || 'failure' }}
     steps:
       - name: Resolve source repository
         id: source
@@ -531,6 +586,20 @@ jobs:
         with:
           name: desktop-coverage-summary
 
+      - name: Download suite report
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: desktop-test-summary
+
+      - name: Download E2E results
+        if: needs.e2e.result != 'skipped'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: desktop-e2e-report
+          path: e2e
+
       - name: Build PR report
         if: env.PR_NUMBER != ''
         env:
@@ -547,7 +616,16 @@ jobs:
             echo "| Cargo test (Windows) | $(icon "$TEST_RESULT") |"
             echo "| Coverage (Windows, llvm-cov) | $(icon "$COVERAGE_RESULT") |"
             echo "| Build frontend exe → desktop app (Windows) | $(icon "$BUILD_RESULT") |"
+            echo "| E2E app thật (Windows, WebView2) | $(icon "$E2E_RESULT") |"
             echo
+            [ -f desktop-results.md ] && cat desktop-results.md
+            E2E_JSON=e2e/e2e-results.json
+            if [ -f "$E2E_JSON" ]; then
+              jq -r '.stats | "**E2E app thật:** ✅ \(.expected // 0) đạt · ❌ \(.unexpected // 0) lỗi · 🔁 \(.flaky // 0) chập chờn · ⏭️ \(.skipped // 0) bỏ qua"' "$E2E_JSON" \
+                || echo "**E2E app thật:** không đọc được e2e-results.json"
+              jq -r '[.. | objects | select(has("specs")) | .specs[] | select((.ok | not) or any(.tests[]?; .status == "flaky")) | "- \(if .ok then "🔁" else "❌" end) `\(.file):\(.line)` \(.title)"] | .[:20] | .[]' "$E2E_JSON" || true
+              echo
+            fi
             if [ -f code-coverage-results.md ]; then
               sed 's/Code Coverage/Desktop Coverage/g' code-coverage-results.md
               echo
@@ -624,6 +702,9 @@ jobs:
     name: Build Desktop App
     needs: resolve
     runs-on: windows-latest
+    outputs:
+      e2e: ${{ steps.build_e2e.outputs.enabled }}
+      fe_ref: ${{ steps.fe-ref.outputs.ref }}
     timeout-minutes: 60
     defaults:
       run:
@@ -636,6 +717,7 @@ jobs:
       MAIN_REPO: ${{ needs.resolve.outputs.source_repository || github.repository }}
       STATUS_CONTEXT: Desktop Build
       SIDECAR_TARGET: x86_64-pc-windows-msvc
+      E2E_BUNDLE: desktop/artifacts/target/release
       CARGO_TERM_COLOR: always
       # Repo desktop giới hạn song song theo máy dev (`jobs = -2`); CI dùng hết luồng của runner.
       CARGO_BUILD_JOBS: default
@@ -834,9 +916,36 @@ jobs:
           retention-days: 3
           if-no-files-found: warn
 
+      # Bước 3: build lại crate gốc với cấu hình E2E (identifier riêng, máy chủ cập nhật giả) — chạy sau
+      # khi đã tải bộ cài lên vì ghi đè exe trong artifacts/target/release. Branch cũ → bỏ qua.
+      - name: Build E2E app
+        id: build_e2e
+        working-directory: desktop
+        run: |
+          if jq -e '.scripts["e2e:build"]' package.json > /dev/null; then
+            bun run e2e:build
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Branch chưa có script e2e:build — bỏ qua E2E app thật"
+          fi
+
+      - name: Upload E2E app
+        if: steps.build_e2e.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-e2e-app
+          path: |
+            ${{ env.E2E_BUNDLE }}/work-management.exe
+            ${{ env.E2E_BUNDLE }}/work-management-frontend.exe
+            ${{ env.E2E_BUNDLE }}/weasyprint.exe
+          retention-days: 1
+          if-no-files-found: error
+
       - name: Summary
         if: always()
         env:
+          BUILD_E2E: ${{ steps.build_e2e.outcome }}
           INSTALL: ${{ steps.install.outcome }}
           BUILD_FE: ${{ steps.build_fe.outcome }}
           BUILD_APP: ${{ steps.build_app.outcome }}
@@ -851,6 +960,7 @@ jobs:
             echo "| Install dependencies | $(icon "$INSTALL") |"
             echo "| Build frontend exe (frontend \`$FE_REF\`) | $(icon "$BUILD_FE") |"
             echo "| Build desktop app (tauri build) | $(icon "$BUILD_APP") |"
+            echo "| Build E2E app | $(icon "$BUILD_E2E") |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Set final status on caller repo commit
@@ -863,3 +973,91 @@ jobs:
             -f state="$STATE" -f target_url="$RUN_URL" \
             -f description="$STATUS_CONTEXT $STATE" -f context="$STATUS_CONTEXT" --silent \
             || echo "::warning::Không thể set final status trên $MAIN_REPO@$HEAD_SHA"
+
+  # E2E trên app thật: mở exe vừa build, Playwright điều khiển WebView2 qua CDP, API và máy chủ cập
+  # nhật là máy chủ giả trong test. PR chạy `@critical`; nightly (`e2e: full`) chạy hết.
+  e2e:
+    name: E2E Desktop App
+    needs: [resolve, build]
+    if: needs.build.outputs.e2e == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Create read token
+        id: read-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: phu-nam-hai-jsco
+          repositories: |
+            task-manager-desktop
+            work-management-frontend
+          permission-contents: read
+
+      - name: Checkout Desktop Repository
+        uses: actions/checkout@v7
+        with:
+          repository: phu-nam-hai-jsco/task-manager-desktop
+          ref: ${{ (needs.resolve.outputs.source_repository == 'phu-nam-hai-jsco/task-manager-desktop' && needs.resolve.outputs.ref) || 'main' }}
+          fetch-depth: 1
+          token: ${{ steps.read-token.outputs.token }}
+          path: desktop
+
+      # Backend giả dùng chung với E2E của frontend (`__tests__/e2e/mocks`), đúng ref đã build vào exe.
+      - name: Checkout frontend mocks
+        uses: actions/checkout@v7
+        with:
+          repository: phu-nam-hai-jsco/work-management-frontend
+          ref: ${{ needs.build.outputs.fe_ref }}
+          fetch-depth: 1
+          token: ${{ steps.read-token.outputs.token }}
+          path: frontend
+          sparse-checkout: __tests__/e2e
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.5.0"
+
+      - name: Install dependencies
+        working-directory: desktop
+        run: bun install --frozen-lockfile
+
+      - name: Download E2E app
+        uses: actions/download-artifact@v8
+        with:
+          name: desktop-e2e-app
+          path: app
+
+      # App dò kết nối tới máy chủ thật lúc khởi động (chỉ để tham khảo): chặn để test không ra ngoài.
+      - name: Block production API
+        run: echo "127.0.0.1 api.phunamhai.com" >> /c/Windows/System32/drivers/etc/hosts
+
+      - name: Run E2E
+        id: e2e
+        working-directory: desktop
+        env:
+          CI: 'true'
+          E2E_APP_PATH: ${{ github.workspace }}/app/work-management.exe
+          E2E_SUITE: ${{ inputs.e2e || 'critical' }}
+          PLAYWRIGHT_JSON_OUTPUT_NAME: e2e-results.json
+        run: |
+          [ "$E2E_SUITE" = "full" ] && SCRIPT=e2e || SCRIPT=e2e:pr
+          bun run "$SCRIPT" --reporter=list,html,json
+
+      - name: Upload report (ảnh cửa sổ + log app của test lỗi)
+        # `always()`: job bị hủy/quá giờ vẫn giữ bằng chứng.
+        if: ${{ always() && steps.e2e.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-e2e-report
+          path: |
+            desktop/playwright-report
+            desktop/test-results
+            desktop/e2e-results.json
+          retention-days: 14
+          if-no-files-found: ignore
