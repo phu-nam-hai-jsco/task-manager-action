@@ -33,31 +33,11 @@ jobs:
       - uses: actions/download-artifact@v8
         with: { name: desktop-e2e-app, path: app, run-id: '51011325081', github-token: '${{ github.token }}' }
       - run: echo "127.0.0.1 api.phunamhai.com" >> /c/Windows/System32/drivers/etc/hosts
-      - name: Probe
-        shell: pwsh
-        run: |
-          $exe = "$env:GITHUB_WORKSPACE\app\work-management.exe"
-          $env:API_BASE_URL = 'http://127.0.0.1:9'
-          function Probe($name, $start) {
-            $env:WEBVIEW2_USER_DATA_FOLDER = "$env:PUBLIC\wv-$name"
-            & $start
-            Start-Sleep 14
-            $w = Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'msedgewebview2.exe' -and $_.CommandLine -notmatch '--type=' -and $_.CommandLine -match 'work-management' }
-            "RESULT $name webview=$([bool]$w) flag=$([bool]($w.CommandLine -match 'remote-debugging-port')) listen=$([bool](Get-NetTCPConnection -State Listen -LocalPort 9333 -ErrorAction SilentlyContinue))"
-            Get-Process work-management -ErrorAction SilentlyContinue | ForEach-Object { taskkill /PID $_.Id /T /F | Out-Null }
-            Start-Sleep 2
-          }
-          $flag = '--remote-debugging-port=9333'
-          $sub = 'SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
-          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $flag
-          Probe 'env-admin' { Start-Process $exe }
-          Probe 'env-user' { runas /trustlevel:0x20000 $exe }
-          Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
-          foreach ($h in 'HKCU','HKLM') {
-            New-Item "${h}:\$sub" -Force | Out-Null
-            Set-ItemProperty "${h}:\$sub" 'work-management.exe' $flag
-            Probe "reg-$h" { Start-Process $exe }
-            Remove-Item "${h}:\$sub" -Force
-          }
-          Probe 'none' { Start-Process $exe }
-          exit 0
+      - name: Run
+        working-directory: desktop
+        env:
+          E2E_APP_PATH: ${{ github.workspace }}/app/work-management.exe
+        run: bun run e2e --retries=0
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: dbg, path: desktop/test-results, retention-days: 1, if-no-files-found: ignore }
