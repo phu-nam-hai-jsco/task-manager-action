@@ -5,7 +5,7 @@ Repo trung tâm chạy CI/CD cho hệ sinh thái task-manager trên org `phu-nam
 | Nhóm | Workflow | Cách kích hoạt |
 | ---- | -------- | -------------- |
 | **Test** | `test-web`, `test-dotnet`, `test-desktop`, `test-database` | Repo con gửi `repository_dispatch` sang đây (hoặc chạy tay) — test **chạy và lưu log ngay tại repo này** |
-| **Test định kỳ** | `test-web-nightly` | Hằng đêm 02:23 (giờ VN) trên nhánh `dev` của frontend, hoặc chạy tay |
+| **Test định kỳ** | `test-web-nightly`, `test-desktop-nightly` | Hằng đêm 02:23 / 02:53 (giờ VN) trên nhánh `dev` của frontend / desktop, hoặc chạy tay |
 | **Phụ trợ test** | `test-report`, `update-coverage-badge`, `cleanup-runs` | Nhận báo cáo, cập nhật badge coverage, dọn lịch sử Actions |
 | **Publish / Claude** | `publish-docker-*`, `claude` | Reusable workflow (`workflow_call`) / `repository_dispatch` |
 
@@ -15,6 +15,11 @@ coverage trình duyệt); job `report` gom kết quả, coverage theo từng b�
 test E2E lỗi và chập chờn (flaky) thành một comment trên PR. **Test Web Nightly** chạy toàn bộ E2E
 (`e2e:nightly`) trên Chromium, Firefox, WebKit và viewport di động / máy tính bảng, mỗi project một runner;
 test lỗi giữ ảnh chụp + video + trace.
+
+**Test Desktop** chạy test Rust (báo cáo theo suite, `.github/scripts/desktop-tests.ts`), test script đóng gói
+(`test:scripts`), coverage, build bộ cài, rồi build thêm exe E2E (`e2e:build`) và mở exe đó trên Windows
+bằng Playwright (`e2e:pr` — chỉ `@critical`). **Test Desktop Nightly** gọi lại workflow này với `e2e: full`
+để chạy toàn bộ E2E. Nhánh desktop chưa có các script trên thì bước tương ứng tự bỏ qua.
 
 Với các reusable workflow (`publish-docker-*`, `test-report`), workflow chạy với **context của caller repo**
 (`github.repository`, `context.repo` = caller) — checkout, commit status, báo cáo đều nhắm vào caller repo.
@@ -144,7 +149,7 @@ Các repo **không tự chạy test** nữa mà chỉ gửi event sang đây. M�
 | ----------------------------- | ------------------ | --------------------------------------------------------------- | ---------------------------------------------------------------- |
 | `test-web`                    | `test-web.yml`     | `work-management-frontend`                                    | Kiểm tra inline styles + bun test coverage + E2E Playwright (bản production, backend giả) |
 | `test-dotnet`                 | `test-dotnet.yml`  | `work-management-server`                                        | .NET restore/build/test + coverage                                |
-| `test-desktop`                | `test-desktop.yml` | `task-manager-desktop` + `work-management-frontend`             | Build UI tĩnh (Tauri), `cargo llvm-cov`, build test target Windows |
+| `test-desktop`                | `test-desktop.yml` | `task-manager-desktop` + `work-management-frontend`             | `cargo test` theo suite, `cargo llvm-cov`, build bộ cài, E2E app thật (Windows) |
 | `test-database`               | `test-database.yml`| `task-manager-database`                                         | Prisma migrate + seed trên MariaDB, kiểm tra schema/dữ liệu        |
 
 Quy tắc chọn commit: chỉ khi `source_repository` **chính là** repo được checkout thì dùng `ref` đã resolve
