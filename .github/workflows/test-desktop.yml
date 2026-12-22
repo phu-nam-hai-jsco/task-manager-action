@@ -704,7 +704,7 @@ jobs:
     runs-on: windows-latest
     outputs:
       e2e: ${{ steps.build_e2e.outputs.enabled }}
-      fe_ref: ${{ steps.fe-ref.outputs.ref }}
+      fe_sha: ${{ steps.checkout-frontend.outputs.commit }}
     timeout-minutes: 60
     defaults:
       run:
@@ -819,6 +819,7 @@ jobs:
           path: desktop
 
       - name: Checkout Frontend Repository
+        id: checkout-frontend
         uses: actions/checkout@v7
         with:
           repository: phu-nam-hai-jsco/work-management-frontend
@@ -1007,12 +1008,13 @@ jobs:
           token: ${{ steps.read-token.outputs.token }}
           path: desktop
 
-      # Backend giả dùng chung với E2E của frontend (`__tests__/e2e/mocks`), đúng ref đã build vào exe.
+      # Backend giả dùng chung với E2E của frontend (`__tests__/e2e/mocks`). Lấy theo SHA đã build
+      # vào exe, không theo tên nhánh: nhánh có thể có commit mới trong lúc build.
       - name: Checkout frontend mocks
         uses: actions/checkout@v7
         with:
           repository: phu-nam-hai-jsco/work-management-frontend
-          ref: ${{ needs.build.outputs.fe_ref }}
+          ref: ${{ needs.build.outputs.fe_sha }}
           fetch-depth: 1
           token: ${{ steps.read-token.outputs.token }}
           path: frontend
