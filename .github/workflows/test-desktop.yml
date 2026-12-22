@@ -403,7 +403,7 @@ jobs:
           components: llvm-tools-preview
 
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@5b998cbb89ec98c8b452ad57cba5db9c368e4f55 # cargo-llvm-cov
+        uses: taiki-e/install-action@d50be80703a9046c93e487d302851763b062ccb1 # cargo-llvm-cov
 
       # Cache Cargo (registry + build của crate phụ thuộc) theo toolchain, Cargo.lock và `key` của
       # job (cờ biên dịch mỗi job khác nhau: test thường / coverage có đo đạc / build release).
