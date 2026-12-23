@@ -222,8 +222,9 @@ artifact `coverage-badge` (`badge.json`, giữ 1 ngày). Workflow **`update-cove
 nhãn, phần trăm theo danh sách cố định rồi cập nhật Gist (`web-coverage.json`, `dotnet-coverage.json`,
 `desktop-coverage.json`). Không có artifact (test PR hoặc branch khác) thì bỏ qua.
 
-Cần cấu hình: variable **`COVERAGE_GIST_ID`** và secret **`GIST_TOKEN`** (PAT quyền gist). Thiếu một trong hai thì
-workflow bỏ qua và chỉ ghi chú. Lưu ý: `workflow_run` chỉ bắt được run ở repo này, nên caller dùng `uses:` (`workflow_call`)
+Cần cấu hình: ba variable **`WEB_COVERAGE_GIST_ID`**, **`DOTNET_COVERAGE_GIST_ID`**, **`DESKTOP_COVERAGE_GIST_ID`** (mỗi badge một Gist)
+và secret **`GIST_TOKEN`** (PAT quyền gist). Có số liệu badge mà thiếu cấu hình thì
+workflow báo lỗi. Lưu ý: `workflow_run` chỉ bắt được run ở repo này, nên caller dùng `uses:` (`workflow_call`)
 từ repo khác sẽ **không** cập nhật badge.
 
 ## 🧹 Dọn lịch sử Actions
@@ -266,7 +267,7 @@ Bốn workflow test cũng còn nhận `workflow_call` để tương thích ngư�
 | Tên | Loại | Dùng cho |
 | --- | ---- | -------- |
 | `APP_CLIENT_ID` + `APP_PRIVATE_KEY` | variable + secret | Token GitHub App ngắn hạn: workflow test (đọc repo, đặt commit status, gửi `test-report`), `claude.yml`, và `ci-dispatcher.yml` ở các repo gọi (gửi `repository_dispatch` sang đây) |
-| `COVERAGE_GIST_ID` | variable | Id Gist chứa các file `*-coverage.json` (`update-coverage-badge.yml`) |
+| `WEB_COVERAGE_GIST_ID`, `DOTNET_COVERAGE_GIST_ID`, `DESKTOP_COVERAGE_GIST_ID` | variable | Id Gist chứa `web-` / `dotnet-` / `desktop-coverage.json` (`update-coverage-badge.yml`) |
 | `GIST_TOKEN` | secret | PAT quyền gist, cập nhật badge (`update-coverage-badge.yml`) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | secret | `claude.yml` |
 | `SUBMODULE_TOKEN` | secret | Checkout private submodules + caller repo của `publish-docker-*` (PAT scope `repo`) |

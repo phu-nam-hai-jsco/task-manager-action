@@ -8,7 +8,9 @@
 #
 # Cấu hình repo:
 #   - secret   GIST_TOKEN        : PAT quyền gist
-#   - variable COVERAGE_GIST_ID  : id của Gist chứa các file *-coverage.json
+#   - variable WEB_COVERAGE_GIST_ID, DOTNET_COVERAGE_GIST_ID, DESKTOP_COVERAGE_GIST_ID :
+#     id Gist chứa web- / dotnet- / desktop-coverage.json (mỗi badge một Gist)
+# Có số liệu badge mà thiếu cấu hình → run lỗi, không bỏ qua im lặng.
 # =============================================================================
 
 name: Update Coverage Badge
@@ -34,23 +36,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      GIST_ID: ${{ vars.COVERAGE_GIST_ID }}
+      WEB_GIST_ID: ${{ vars.WEB_COVERAGE_GIST_ID }}
+      DOTNET_GIST_ID: ${{ vars.DOTNET_COVERAGE_GIST_ID }}
+      DESKTOP_GIST_ID: ${{ vars.DESKTOP_COVERAGE_GIST_ID }}
       HAS_GIST_TOKEN: ${{ secrets.GIST_TOKEN != '' }}
     steps:
-      - name: Check configuration
-        id: config
-        shell: bash
-        run: |
-          if [ -z "$GIST_ID" ] || [ "$HAS_GIST_TOKEN" != "true" ]; then
-            echo "::notice::Chưa cấu hình COVERAGE_GIST_ID / GIST_TOKEN — bỏ qua cập nhật badge."
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Download badge data
         id: download
-        if: steps.config.outputs.ready == 'true'
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
@@ -71,7 +63,9 @@ jobs:
           PERCENTAGE=$(jq -r '.percentage' badge/badge.json)
 
           case "$FILENAME" in
-            web-coverage.json|dotnet-coverage.json|desktop-coverage.json) ;;
+            web-coverage.json) GIST_ID="$WEB_GIST_ID"; GIST_VAR=WEB_COVERAGE_GIST_ID ;;
+            dotnet-coverage.json) GIST_ID="$DOTNET_GIST_ID"; GIST_VAR=DOTNET_COVERAGE_GIST_ID ;;
+            desktop-coverage.json) GIST_ID="$DESKTOP_GIST_ID"; GIST_VAR=DESKTOP_COVERAGE_GIST_ID ;;
             *) echo "::error::filename không hợp lệ: $FILENAME"; exit 1 ;;
           esac
           case "$LABEL" in
@@ -82,8 +76,17 @@ jobs:
             echo "::error::percentage không hợp lệ: $PERCENTAGE"
             exit 1
           fi
+          if [ -z "$GIST_ID" ]; then
+            echo "::error::Chưa cấu hình variable $GIST_VAR — không cập nhật được badge."
+            exit 1
+          fi
+          if [ "$HAS_GIST_TOKEN" != "true" ]; then
+            echo "::error::Chưa cấu hình secret GIST_TOKEN — không cập nhật được badge."
+            exit 1
+          fi
 
           {
+            echo "gist_id=$GIST_ID"
             echo "filename=$FILENAME"
             echo "label=$LABEL"
             echo "percentage=$PERCENTAGE"
@@ -94,7 +97,7 @@ jobs:
         uses: schneegans/dynamic-badges-action@28b0fa8bdeb46170ac397105ece0c1fe58f68910 # v1.9.0
         with:
           auth: ${{ secrets.GIST_TOKEN }}
-          gistID: ${{ env.GIST_ID }}
+          gistID: ${{ steps.read.outputs.gist_id }}
           filename: ${{ steps.read.outputs.filename }}
           label: ${{ steps.read.outputs.label }}
           message: '${{ steps.read.outputs.percentage }}%'
