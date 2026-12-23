@@ -936,7 +936,10 @@ jobs:
             # cargo không thấy cờ đo đạc (thêm trong wrapper) nên phải xoá bản build cũ của workspace.
             mapfile -t CRATES < <(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name' | tr -d '\015')
             cargo clean --release "${CRATES[@]/#/--package=}"
-            source <(cargo llvm-cov show-env --sh)
+            # cargo-llvm-cov không nhận `CARGO_BUILD_JOBS=default` (xem job coverage).
+            export CARGO_BUILD_JOBS="${NUMBER_OF_PROCESSORS:-$(nproc)}"
+            LLVM_COV_ENV=$(cargo llvm-cov show-env --sh)
+            eval "$LLVM_COV_ENV"
             bun run e2e:build
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
@@ -1081,7 +1084,8 @@ jobs:
         run: |
           [ "$E2E_SUITE" = "full" ] && SCRIPT=e2e || SCRIPT=e2e:pr
           # `LLVM_PROFILE_FILE`: nơi app ghi số liệu coverage khi thoát.
-          source <(cargo llvm-cov show-env --sh)
+          LLVM_COV_ENV=$(cargo llvm-cov show-env --sh)
+          eval "$LLVM_COV_ENV"
           bun run "$SCRIPT" --reporter=list,html,json
 
       # Số tham khảo: lỗi ở đây không làm đỏ E2E, báo cáo hiện "—".
@@ -1090,7 +1094,8 @@ jobs:
         continue-on-error: true
         working-directory: desktop
         run: |
-          source <(cargo llvm-cov show-env --sh)
+          LLVM_COV_ENV=$(cargo llvm-cov show-env --sh)
+          eval "$LLVM_COV_ENV"
           mkdir -p artifacts/target/release
           cp ../app/work-management.exe artifacts/target/release/
           bun ../.ci-scripts/.github/scripts/desktop-coverage.ts e2e
