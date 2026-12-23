@@ -849,15 +849,15 @@ jobs:
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@ada35d8ac753b74491b0587357e6c4c336815a93 # cargo-llvm-cov
 
-      - name: Cache Bun & Next.js
+      # Exe giao diện chỉ phụ thuộc commit frontend và script đóng gói → PR chỉ sửa desktop dùng lại exe đã
+      # build. Không cache kho gói của Bun: giải nén hàng chục nghìn tệp nhỏ trên Windows (~100 giây) lâu
+      # hơn tải lại.
+      - name: Cache frontend exe
+        id: fe-cache
         uses: actions/cache@v6
         with:
-          path: |
-            ~/.bun/install/cache
-            frontend/.next/cache
-          key: ${{ runner.os }}-desktop-build-${{ hashFiles('desktop/bun.lock', 'frontend/bun.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-desktop-build-
+          path: desktop/resources/work-management-frontend.exe
+          key: ${{ runner.os }}-desktop-fe-exe-${{ steps.checkout-frontend.outputs.commit }}-${{ hashFiles('desktop/scripts/**', 'desktop/icons/icon.ico') }}
 
       # Cache Cargo (registry + build của crate phụ thuộc) theo toolchain, Cargo.lock và `key` của
       # job (cờ biên dịch mỗi job khác nhau: test thường / coverage có đo đạc / build release).
@@ -867,12 +867,20 @@ jobs:
           workspaces: desktop -> artifacts/target
           key: build
           cache-on-failure: true
+          # Lưu cache mất 40-100 giây và chặn job E2E; PR chỉ đọc, lượt chạy trên nhánh mới ghi.
+          save-if: ${{ needs.resolve.outputs.pr_number == '' }}
 
       - name: Install dependencies
         id: install
         env:
           FE_REF: ${{ steps.fe-ref.outputs.ref }}
+          FE_CACHED: ${{ steps.fe-cache.outputs.cache-hit }}
         run: |
+          (cd desktop && bun install --frozen-lockfile)
+          if [ "$FE_CACHED" = "true" ]; then
+            echo "Dùng lại exe giao diện đã build — không cần cài dependency của frontend."
+            exit 0
+          fi
           # Frontend cho Desktop phải cài bằng bun (bun.lock + next-bun-compile). Không có bun.lock thì
           # `bun install` sẽ lặng lẽ chuyển đổi pnpm-lock.yaml và build hỏng ở bước sau.
           if [ ! -f frontend/bun.lock ]; then
@@ -882,13 +890,13 @@ jobs:
           # `--production` không cài devDependencies (husky) nhưng vẫn chạy script `prepare: husky`
           # → "command not found". Build CI không cần git hook nên bỏ script này trước khi cài.
           (cd frontend && bun pm pkg delete scripts.prepare && bun install --frozen-lockfile --production)
-          (cd desktop && bun install --frozen-lockfile)
           test -f frontend/node_modules/next-bun-compile/dist/index.js \
             || { echo "::error::Frontend '$FE_REF' thiếu next-bun-compile sau khi bun install."; exit 1; }
 
       # Bước 1: FE → work-management-frontend.exe (bắt buộc có trước khi build app).
       - name: Build frontend exe
         id: build_fe
+        if: steps.fe-cache.outputs.cache-hit != 'true'
         working-directory: desktop
         env:
           NEXT_PUBLIC_QLCV_BUILD_CHANNEL: production
@@ -906,8 +914,9 @@ jobs:
           bun scripts/prepare-sidecars.ts "$SIDECAR_TARGET"
           SIDECAR_CONF=$(bun scripts/sidecar-bundle-config.ts "$SIDECAR_TARGET" | tail -n 1)
           # CI chỉ kiểm tra build: bỏ beforeBuildCommand (FE đã build ở bước 1) và tắt updater
-          # artifacts (cần TAURI_SIGNING_PRIVATE_KEY, chỉ có ở pipeline phát hành).
-          echo '{"build":{"beforeBuildCommand":""},"bundle":{"createUpdaterArtifacts":false}}' \
+          # artifacts (cần TAURI_SIGNING_PRIVATE_KEY, chỉ có ở pipeline phát hành). Bộ cài không nén:
+          # LZMA mặc định mất ~160 giây, bản phát hành vẫn nén như cũ.
+          echo '{"build":{"beforeBuildCommand":""},"bundle":{"createUpdaterArtifacts":false,"windows":{"nsis":{"compression":"none"}}}}' \
             > "$RUNNER_TEMP/tauri-ci-override.json"
           bunx tauri build \
             --config tauri.conf.json \
@@ -921,6 +930,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: desktop-installer
+          compression-level: 1
           path: desktop/artifacts/target/release/bundle/nsis/*.exe
           retention-days: 3
           if-no-files-found: warn
@@ -965,6 +975,7 @@ jobs:
           BUILD_E2E: ${{ steps.build_e2e.outcome }}
           INSTALL: ${{ steps.install.outcome }}
           BUILD_FE: ${{ steps.build_fe.outcome }}
+          FE_CACHED: ${{ steps.fe-cache.outputs.cache-hit }}
           BUILD_APP: ${{ steps.build_app.outcome }}
           FE_REF: ${{ steps.fe-ref.outputs.ref }}
         run: |
@@ -975,7 +986,7 @@ jobs:
             echo "| Step | Result |"
             echo "|------|--------|"
             echo "| Install dependencies | $(icon "$INSTALL") |"
-            echo "| Build frontend exe (frontend \`$FE_REF\`) | $(icon "$BUILD_FE") |"
+            echo "| Build frontend exe (frontend \`$FE_REF\`) | $([ "$FE_CACHED" = "true" ] && echo "♻️ Dùng lại từ cache" || icon "$BUILD_FE") |"
             echo "| Build desktop app (tauri build) | $(icon "$BUILD_APP") |"
             echo "| Build E2E app | $(icon "$BUILD_E2E") |"
           } >> "$GITHUB_STEP_SUMMARY"
