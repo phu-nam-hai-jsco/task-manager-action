@@ -467,34 +467,17 @@ jobs:
           key: coverage
           cache-on-failure: true
 
+      # Chạy lần lượt từng bộ test rồi dựng coverage của mỗi bộ và tổng (số của badge).
+      # Desktop tự khai báo tệp không thể chạy trong test (cần runtime/cửa sổ thật) ở `coverage-ignore.txt`.
       - name: Run tests with coverage
-        id: tests_cov
+        id: coverage
         working-directory: ${{ env.DESKTOP_ROOT }}
         run: |
-          mkdir -p coverage
-          # Desktop tự khai báo tệp không thể chạy trong test (cần runtime/cửa sổ thật) ở
-          # `coverage-ignore.txt`: mỗi dòng một regex đường dẫn, `#` là chú thích.
-          IGNORE_ARGS=()
-          if [ -f coverage-ignore.txt ]; then
-            IGNORE_REGEX="$(tr -d '\015' < coverage-ignore.txt | grep -v '^[[:space:]]*#' | grep -v '^[[:space:]]*$' | paste -sd'|' || true)"
-            if [ -n "$IGNORE_REGEX" ]; then
-              echo "Loại khỏi coverage: $IGNORE_REGEX"
-              IGNORE_ARGS=(--ignore-filename-regex "$IGNORE_REGEX")
-            fi
-          fi
+          bun test "$GITHUB_WORKSPACE/.ci-scripts/.github/scripts/desktop-coverage.test.ts"
           # cargo-llvm-cov dùng cargo-config2 (kiểu i32), không hỗ trợ `CARGO_BUILD_JOBS=default` như cargo 1.77+.
           # Truyền trực tiếp số luồng CPU của runner để ghi đè `jobs = -2` trong `.cargo/config.defaults.toml`.
           CARGO_BUILD_JOBS="${NUMBER_OF_PROCESSORS:-$(nproc)}" \
-            cargo llvm-cov --workspace --all-features --branch "${IGNORE_ARGS[@]}" --cobertura --output-path coverage/desktop-coverage.xml
-
-      - name: Code Coverage Summary & Extract percentage
-        id: coverage
-        env:
-          COVERAGE_XML: ${{ env.DESKTOP_ROOT }}/coverage/desktop-coverage.xml
-          REPORT_TITLE: Desktop Coverage
-          # src/<module>, crates/<tên>/src/<module>
-          GROUP_DEPTH: '4'
-        run: bun .ci-scripts/.github/scripts/coverage-summary.ts
+            bun "$GITHUB_WORKSPACE/.ci-scripts/.github/scripts/desktop-coverage.ts"
 
       # Badge Gist được cập nhật ở workflow riêng (update-coverage-badge.yml): ở đây chỉ lưu số liệu
       # khi test head của main thành công, workflow kia tải artifact này rồi ghi lên Gist.
@@ -521,7 +504,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: desktop-coverage-reports
-          path: ${{ env.DESKTOP_ROOT }}/coverage/desktop-coverage.xml
+          path: ${{ env.DESKTOP_ROOT }}/coverage/*.xml
           retention-days: 7
           if-no-files-found: ignore
 
@@ -530,7 +513,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: desktop-coverage-summary
-          path: code-coverage-results.md
+          path: ${{ env.DESKTOP_ROOT }}/coverage/*.md
           retention-days: 1
           if-no-files-found: ignore
 
@@ -585,6 +568,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: desktop-coverage-summary
+          path: coverage
 
       - name: Download suite report
         continue-on-error: true
@@ -626,10 +610,29 @@ jobs:
               jq -r '[.. | objects | select(has("specs")) | .specs[] | select((.ok | not) or any(.tests[]?; .status == "flaky")) | "- \(if .ok then "🔁" else "❌" end) `\(.file):\(.line)` \(.title)"] | .[:20] | .[]' "$E2E_JSON" || true
               echo
             fi
-            if [ -f code-coverage-results.md ]; then
-              sed 's/Code Coverage/Desktop Coverage/g' code-coverage-results.md
+            # Bảng tổng quan coverage theo bộ test; E2E đo ở job riêng nên nối thêm một dòng.
+            if [ -f coverage/suites.md ]; then
+              cat coverage/suites.md
+              if [ -f e2e/coverage/row-e2e.md ]; then cat e2e/coverage/row-e2e.md; else echo "| E2E | — | — | — | — |"; fi
+              echo
+              echo "> Các bộ tính trên cùng tập mã nguồn Rust. Tổng gộp bốn bộ Rust và là số chính của badge. E2E đo trên exe thật (toolchain stable: không có Branch), không cộng vào tổng."
               echo
             fi
+            if [ -f coverage/total.md ]; then
+              cat coverage/total.md
+              echo
+            fi
+            for f in coverage/*.md e2e/coverage/e2e.md; do
+              case "$f" in */suites.md | */total.md | */row-*) continue ;; esac
+              [ -f "$f" ] || continue
+              # Tiêu đề `### <Bộ> Coverage — …` của báo cáo làm nhãn khối thu gọn.
+              echo "<details><summary>$(sed -n '1s/^### //p' "$f") — chi tiết</summary>"
+              echo
+              tail -n +2 "$f"
+              echo
+              echo "</details>"
+              echo
+            done
             CALLER=""
             [ -n "$CALLER_RUN_URL" ] && CALLER=" · [caller run](${CALLER_RUN_URL})"
             echo "<sub>🔗 [workflow run #${GITHUB_RUN_NUMBER}](${RUN_URL})${CALLER} · commit ${HEAD_SHA} · trigger: ${TRIGGER} · $(date -u '+%Y-%m-%d %H:%M UTC')</sub>"
@@ -840,6 +843,11 @@ jobs:
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: llvm-tools-preview
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@ada35d8ac753b74491b0587357e6c4c336815a93 # cargo-llvm-cov
 
       - name: Cache Bun & Next.js
         uses: actions/cache@v6
@@ -919,11 +927,16 @@ jobs:
 
       # Bước 3: build lại crate gốc với cấu hình E2E (identifier riêng, máy chủ cập nhật giả) — chạy sau
       # khi đã tải bộ cài lên vì ghi đè exe trong artifacts/target/release. Branch cũ → bỏ qua.
+      # Exe này có đo đạc coverage (chỉ crate của workspace); bộ cài ở bước 2 thì không.
       - name: Build E2E app
         id: build_e2e
         working-directory: desktop
         run: |
           if jq -e '.scripts["e2e:build"]' package.json > /dev/null; then
+            # cargo không thấy cờ đo đạc (thêm trong wrapper) nên phải xoá bản build cũ của workspace.
+            mapfile -t CRATES < <(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name' | tr -d '\015')
+            cargo clean --release "${CRATES[@]/#/--package=}"
+            source <(cargo llvm-cov show-env --sh)
             bun run e2e:build
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
@@ -1035,6 +1048,24 @@ jobs:
           name: desktop-e2e-app
           path: app
 
+      # Đọc số liệu coverage của exe: cùng toolchain với job build.
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: llvm-tools-preview
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@ada35d8ac753b74491b0587357e6c4c336815a93 # cargo-llvm-cov
+
+      - name: Checkout coverage report script
+        uses: actions/checkout@v7
+        with:
+          repository: phu-nam-hai-jsco/task-manager-action
+          ref: ${{ github.repository == 'phu-nam-hai-jsco/task-manager-action' && github.sha || 'main' }}
+          path: .ci-scripts
+          sparse-checkout: .github/scripts
+          fetch-depth: 1
+
       # App dò kết nối tới máy chủ thật lúc khởi động (chỉ để tham khảo): chặn để test không ra ngoài.
       - name: Block production API
         run: echo "127.0.0.1 api.phunamhai.com" >> /c/Windows/System32/drivers/etc/hosts
@@ -1049,7 +1080,20 @@ jobs:
           PLAYWRIGHT_JSON_OUTPUT_NAME: e2e-results.json
         run: |
           [ "$E2E_SUITE" = "full" ] && SCRIPT=e2e || SCRIPT=e2e:pr
+          # `LLVM_PROFILE_FILE`: nơi app ghi số liệu coverage khi thoát.
+          source <(cargo llvm-cov show-env --sh)
           bun run "$SCRIPT" --reporter=list,html,json
+
+      # Số tham khảo: lỗi ở đây không làm đỏ E2E, báo cáo hiện "—".
+      - name: E2E coverage
+        if: ${{ !cancelled() && steps.e2e.outcome != 'skipped' }}
+        continue-on-error: true
+        working-directory: desktop
+        run: |
+          source <(cargo llvm-cov show-env --sh)
+          mkdir -p artifacts/target/release
+          cp ../app/work-management.exe artifacts/target/release/
+          bun ../.ci-scripts/.github/scripts/desktop-coverage.ts e2e
 
       - name: Upload report (ảnh cửa sổ + log app của test lỗi)
         # `always()`: job bị hủy/quá giờ vẫn giữ bằng chứng.
@@ -1061,5 +1105,6 @@ jobs:
             desktop/playwright-report
             desktop/test-results
             desktop/e2e-results.json
+            desktop/coverage
           retention-days: 14
           if-no-files-found: ignore

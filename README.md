@@ -149,7 +149,7 @@ Các repo **không tự chạy test** nữa mà chỉ gửi event sang đây. M�
 | ----------------------------- | ------------------ | --------------------------------------------------------------- | ---------------------------------------------------------------- |
 | `test-web`                    | `test-web.yml`     | `work-management-frontend`                                    | Kiểm tra inline styles + bun test coverage + E2E Playwright (bản production, backend giả) |
 | `test-dotnet`                 | `test-dotnet.yml`  | `work-management-server`                                        | .NET restore/build/test + coverage                                |
-| `test-desktop`                | `test-desktop.yml` | `task-manager-desktop` + `work-management-frontend`             | `cargo test` theo suite, `cargo llvm-cov`, build bộ cài, E2E app thật (Windows) |
+| `test-desktop`                | `test-desktop.yml` | `task-manager-desktop` + `work-management-frontend`             | `cargo test` theo bộ test, coverage từng bộ (`cargo llvm-cov`), build bộ cài, E2E app thật (Windows) |
 | `test-database`               | `test-database.yml`| `task-manager-database`                                         | Prisma migrate + seed trên MariaDB, kiểm tra schema/dữ liệu        |
 
 Quy tắc chọn commit: chỉ khi `source_repository` **chính là** repo được checkout thì dùng `ref` đã resolve
