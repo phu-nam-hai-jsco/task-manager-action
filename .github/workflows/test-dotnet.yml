@@ -67,7 +67,7 @@ on:
         required: false
         default: ''
       coverage_gist_id:
-        description: '[Không còn dùng — badge do update-coverage-badge.yml cập nhật, lấy Gist id từ biến repo COVERAGE_GIST_ID]'
+        description: '[Không còn dùng — badge do update-coverage-badge.yml cập nhật, lấy Gist id từ biến DOTNET_COVERAGE_GIST_ID]'
         type: string
         required: false
         default: ''
