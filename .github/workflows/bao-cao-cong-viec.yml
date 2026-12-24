@@ -1,0 +1,64 @@
+name: Báo cáo công việc
+
+on:
+  schedule:
+    # 17:00 UTC = 00:00 giờ Việt Nam hôm sau
+    - cron: "0 17 * * *"
+  workflow_dispatch:
+    inputs:
+      ngay:
+        description: "Tạo báo cáo ngày cho ngày này (YYYY-MM-DD). Để trống = chạy theo lịch"
+        required: false
+
+concurrency:
+  group: bao-cao-cong-viec
+  cancel-in-progress: false
+
+jobs:
+  bao-cao:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # Token của GitHub App trong tổ chức (cùng App với các workflow khác của repo này):
+      # đọc mọi repo của phu-nam-hai-jsco, ghi vào work-reports.
+      - id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: phu-nam-hai-jsco
+
+      - uses: actions/checkout@v7
+        with:
+          repository: phu-nam-hai-jsco/work-reports
+          token: ${{ steps.app-token.outputs.token }}
+          path: reports
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Tạo báo cáo
+        working-directory: reports
+        env:
+          GH_READ_TOKEN: ${{ steps.app-token.outputs.token }}
+          ORG: phu-nam-hai-jsco
+          USER_LOGIN: TanNhatCMS
+          EXCLUDE_REPOS: work-reports,.github
+          FORCE_DAY: ${{ github.event.inputs.ngay }}
+        run: python ../scripts/bao-cao/bao_cao.py
+
+      - name: Commit và đẩy lên work-reports
+        working-directory: reports
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          msg="$(cat ../.commit-msg 2>/dev/null || echo 'Cập nhật báo cáo')"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Không có báo cáo mới."
+            exit 0
+          fi
+          git commit -m "$msg"
+          git push
