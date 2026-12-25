@@ -1,0 +1,150 @@
+name: Lockfile Check
+run-name: >-
+  Lockfile Check · ${{ (github.event.client_payload.source_repository || inputs.source_repository || github.repository) == 'phu-nam-hai-jsco/work-management' && 'work-management' || 'work-management-frontend' }}
+  · ${{ github.event.client_payload.pr_number != '' && format('PR #{0}', github.event.client_payload.pr_number) || github.event.client_payload.branch || inputs.branch || '' }}
+  · ${{ github.event.client_payload.trigger || github.event.action }}
+
+on:
+  repository_dispatch:
+    types: [lockfile-check]
+  workflow_dispatch:
+    inputs:
+      source_repository:
+        description: 'Repo chứa source (owner/name)'
+        required: true
+        type: string
+        default: phu-nam-hai-jsco/work-management-frontend
+      ref:
+        description: 'Commit SHA cần kiểm tra (bỏ trống = head của branch)'
+        required: false
+        type: string
+      branch:
+        description: 'Branch để resolve head khi bỏ trống ref'
+        required: false
+        type: string
+        default: dev
+      pr_number:
+        description: 'PR number (tuỳ chọn)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lockfile-check-${{ github.event.client_payload.source_repository || inputs.source_repository || github.repository }}-${{ github.event.client_payload.ref || inputs.ref || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  frozen-lockfile:
+    name: Bun frozen lockfile
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SOURCE_REPOSITORY: ${{ github.event.client_payload.source_repository || inputs.source_repository || github.repository }}
+      REF_IN: ${{ github.event.client_payload.ref || inputs.ref || '' }}
+      BRANCH: ${{ github.event.client_payload.branch || inputs.branch || 'dev' }}
+      PR_NUMBER: ${{ github.event.client_payload.pr_number || inputs.pr_number || '' }}
+      CALLER_RUN_URL: ${{ github.event.client_payload.caller_run_url || '' }}
+      TRIGGER: ${{ github.event.client_payload.trigger || github.event_name }}
+      STATUS_CONTEXT: lockfile-check
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Validate source repository
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$SOURCE_REPOSITORY" =~ ^(TanNhatCMS|phu-nam-hai-jsco)/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::Source repository is not allowed: $SOURCE_REPOSITORY"
+            exit 1
+          fi
+          echo "owner=${SOURCE_REPOSITORY%%/*}" >> "$GITHUB_OUTPUT"
+          echo "name=${SOURCE_REPOSITORY#*/}" >> "$GITHUB_OUTPUT"
+
+      - name: Create read token
+        id: read-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ steps.source.outputs.owner }}
+          repositories: ${{ steps.source.outputs.name }}
+          permission-contents: read
+
+      - name: Create report token
+        id: report-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ steps.source.outputs.owner }}
+          repositories: ${{ steps.source.outputs.name }}
+          permission-statuses: write
+
+      - name: Resolve commit SHA
+        id: ref
+        uses: actions/github-script@v9
+        with:
+          github-token: ${{ steps.read-token.outputs.token }}
+          script: |
+            const [owner, repo] = process.env.SOURCE_REPOSITORY.split('/');
+            let sha = (process.env.REF_IN || '').trim();
+            if (!sha) {
+              const { data } = await github.rest.repos.getBranch({
+                owner,
+                repo,
+                branch: process.env.BRANCH || 'dev',
+              });
+              sha = data.commit.sha;
+            }
+            core.setOutput('sha', sha);
+            core.info(`Resolved ${owner}/${repo}@${sha}`);
+
+      - name: Set pending status on caller repo commit
+        if: steps.ref.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ steps.report-token.outputs.token }}
+          HEAD_SHA: ${{ steps.ref.outputs.sha }}
+        run: |
+          gh api "repos/$SOURCE_REPOSITORY/statuses/$HEAD_SHA" \
+            -f state="pending" -f target_url="$RUN_URL" \
+            -f description="$STATUS_CONTEXT running" -f context="$STATUS_CONTEXT" --silent \
+            || echo "::warning::Không thể set pending status trên $SOURCE_REPOSITORY@$HEAD_SHA"
+
+      - name: Checkout source repository
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.SOURCE_REPOSITORY }}
+          ref: ${{ steps.ref.outputs.sha }}
+          token: ${{ steps.read-token.outputs.token }}
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Verify workspace lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Set final status on caller repo commit
+        if: always() && steps.ref.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ steps.report-token.outputs.token }}
+          HEAD_SHA: ${{ steps.ref.outputs.sha }}
+          STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
+        run: |
+          gh api "repos/$SOURCE_REPOSITORY/statuses/$HEAD_SHA" \
+            -f state="$STATE" -f target_url="$RUN_URL" \
+            -f description="$STATUS_CONTEXT $STATE" -f context="$STATUS_CONTEXT" --silent \
+            || echo "::warning::Không thể set final status trên $SOURCE_REPOSITORY@$HEAD_SHA"
+          {
+            echo "### Lockfile Check — $STATE"
+            echo ""
+            echo "- **Repo**: \`$SOURCE_REPOSITORY\`"
+            echo "- **Commit**: \`$HEAD_SHA\`"
+            [ -n "$PR_NUMBER" ] && echo "- **PR**: #$PR_NUMBER"
+            [ -n "$CALLER_RUN_URL" ] && echo "- **Caller run**: $CALLER_RUN_URL"
+            echo "- **Trigger**: \`$TRIGGER\`"
+          } >> "$GITHUB_STEP_SUMMARY"
