@@ -10,6 +10,10 @@ on:
         description: "Tạo báo cáo ngày cho ngày này (YYYY-MM-DD). Để trống = chạy theo lịch"
         required: false
 
+# GITHUB_TOKEN chỉ cần đọc repo này; ghi vào work-reports dùng token của GitHub App.
+permissions:
+  contents: read
+
 concurrency:
   group: bao-cao-cong-viec
   cancel-in-progress: false
