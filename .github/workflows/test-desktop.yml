@@ -456,7 +456,7 @@ jobs:
           components: llvm-tools-preview
 
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@672cb65bd9c57f3dbb4fa7b7cbdcddcc84479037 # cargo-llvm-cov
+        uses: taiki-e/install-action@51498d004c08cfdfec942a289c56252b601ae011 # cargo-llvm-cov
 
       # Cache Cargo (registry + build của crate phụ thuộc) theo toolchain, Cargo.lock và `key` của
       # job (cờ biên dịch mỗi job khác nhau: test thường / coverage có đo đạc / build release).
@@ -847,7 +847,7 @@ jobs:
           components: llvm-tools-preview
 
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@672cb65bd9c57f3dbb4fa7b7cbdcddcc84479037 # cargo-llvm-cov
+        uses: taiki-e/install-action@51498d004c08cfdfec942a289c56252b601ae011 # cargo-llvm-cov
 
       # Exe giao diện chỉ phụ thuộc commit frontend và script đóng gói → PR chỉ sửa desktop dùng lại exe đã
       # build. Không cache kho gói của Bun: giải nén hàng chục nghìn tệp nhỏ trên Windows (~100 giây) lâu
@@ -1069,7 +1069,7 @@ jobs:
           components: llvm-tools-preview
 
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@672cb65bd9c57f3dbb4fa7b7cbdcddcc84479037 # cargo-llvm-cov
+        uses: taiki-e/install-action@51498d004c08cfdfec942a289c56252b601ae011 # cargo-llvm-cov
 
       - name: Checkout coverage report script
         uses: actions/checkout@v7
